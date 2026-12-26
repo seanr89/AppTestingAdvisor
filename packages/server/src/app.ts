@@ -15,14 +15,17 @@ import type {
   WorkspaceAnalysis,
   WorkspaceSelectRequest,
 } from "@ata/shared";
+import { WorkspaceAnalysisSchema } from "@ata/shared";
 import {
   type AnalyzeWorkspaceOptions,
   analyzeWorkspace,
+  computeWorkspaceSummary,
   filterWorkspaceAnalysisByDiff,
   InvalidWorkspaceError,
   WorkspaceNotFoundError,
 } from "./analyzer.js";
 import { handleExportRequest, parseExportRequestBody } from "./export-handler.js";
+import { handleMutationAuditRoute, type MutationAuditOptions } from "./mutation-routes.js";
 import { handleRunRoute } from "./run-routes.js";
 import {
   buildSessionCookieHeader,
@@ -81,6 +84,8 @@ export interface StartServerOptions {
   requireTokenForApiReads?: boolean;
   /** Optional injected RunnerManager instance for test/custom lifecycle configuration. */
   runnerManager?: RunnerManager;
+  /** Optional injected Stryker mutation audit runners/probes for deterministic testing. */
+  mutationAudit?: MutationAuditOptions;
 }
 
 export interface ServerInstance {
@@ -474,6 +479,34 @@ export async function startServer(options: StartServerOptions = {}): Promise<Ser
     }
   };
 
+  const applyFileAnalysisUpdate = (
+    workspacePath: string,
+    updatedFile: FileAnalysisRecord,
+  ): WorkspaceAnalysis | null => {
+    const resolvedTarget = path.resolve(workspacePath);
+    if (!activeAnalysis || path.resolve(activeAnalysis.workspacePath) !== resolvedTarget) {
+      return null;
+    }
+    const exists = activeAnalysis.files.some((file) => file.path === updatedFile.path);
+    if (!exists) {
+      return null;
+    }
+    const nextFiles = activeAnalysis.files
+      .map((file) => (file.path === updatedFile.path ? updatedFile : file))
+      .sort((a, b) => b.riskScore - a.riskScore || a.path.localeCompare(b.path));
+    const nextAnalysis = WorkspaceAnalysisSchema.parse({
+      ...activeAnalysis,
+      files: nextFiles,
+      summary: computeWorkspaceSummary(
+        nextFiles,
+        activeAnalysis.summary.excludedFiles,
+        activeAnalysis.ecosystems,
+      ),
+    });
+    activeAnalysis = nextAnalysis;
+    return nextAnalysis;
+  };
+
   let boundPort = requestedPort;
 
   const server = http.createServer(async (req, res) => {
@@ -591,6 +624,20 @@ export async function startServer(options: StartServerOptions = {}): Promise<Ser
 
         sendJson(res, 200, result.payload);
         return;
+      }
+
+      if (pathname === "/api/mutation-audit") {
+        const handled = await handleMutationAuditRoute(req, res, method, url, {
+          getActiveAnalysis: () => activeAnalysis,
+          applyFileAnalysisUpdate,
+          readJsonBody,
+          sendJson,
+          sendError,
+          options: options.mutationAudit,
+        });
+        if (handled) {
+          return;
+        }
       }
 
       if (pathname === "/api/runs" || pathname.startsWith("/api/runs/")) {
