@@ -184,4 +184,48 @@ describe("AdvisoryPanel component", () => {
     );
     expect(screen.getByRole("button", { name: "Copied!" })).toBeTruthy();
   });
+
+  it("renders Run Mutation Audit loading state and dismissible unavailable notice banner", () => {
+    const onRunMutationAudit = vi.fn();
+    const onDismissMutationNotice = vi.fn();
+    const setupHint =
+      "StrykerJS is not installed in this workspace. Install it with: pnpm add -D @stryker-mutator/core @stryker-mutator/vitest-runner";
+
+    const { rerender } = render(
+      <AdvisoryPanel
+        file={makeFile()}
+        onSelectAdvisory={vi.fn()}
+        onRunMutationAudit={onRunMutationAudit}
+      />,
+    );
+
+    const runBtn = screen.getByRole("button", { name: "Run Mutation Audit" });
+    fireEvent.click(runBtn);
+    expect(onRunMutationAudit).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <AdvisoryPanel
+        file={makeFile()}
+        onSelectAdvisory={vi.fn()}
+        onRunMutationAudit={onRunMutationAudit}
+        isRunningMutationAudit
+      />,
+    );
+    const loadingBtn = screen.getByRole("button", { name: "Running Audit…" }) as HTMLButtonElement;
+    expect(loadingBtn.disabled).toBe(true);
+
+    rerender(
+      <AdvisoryPanel
+        file={makeFile()}
+        onSelectAdvisory={vi.fn()}
+        onRunMutationAudit={onRunMutationAudit}
+        mutationNotice={setupHint}
+        onDismissMutationNotice={onDismissMutationNotice}
+      />,
+    );
+    const banner = screen.getByTestId("mutation-unavailable-banner");
+    expect(banner.textContent).toContain(setupHint);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss mutation audit notice" }));
+    expect(onDismissMutationNotice).toHaveBeenCalledTimes(1);
+  });
 });

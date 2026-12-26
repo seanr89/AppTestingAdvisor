@@ -2,6 +2,134 @@
 
 A local-first engineering workbench (CLI + Browser Web GUI) that reviews **Node.js / TypeScript** and **.NET (C#)** applications, identifies high-risk testing blind spots (untested error paths, partial branches, zero-coverage entry points, and surviving boundary mutants), and generates actionable test advisories and targeted coding-agent prompts.
 
+## Architecture Overview
+
+AppTestingAdvisor runs entirely on your machine with zero cloud dependencies:
+
+* **Local CLI (`@ata/cli`) & HTTP/SSE Server (`@ata/server`)** — Binds strictly to `127.0.0.1` with `Host`/`Origin` verification, per-session CSRF token guards (`X-ATA-Token` / `<meta name="ata-token">`), and safe workspace-bound file reads. Exposes REST APIs, Server-Sent Events (SSE) for live test runner logs, and serves the built React workbench.
+* **Browser Web Workbench (`@ata/ui`)** — React + Vite single-page workbench providing a Priority Queue, **All Files vs. Git Diff Only** filtering, transparent Risk Score breakdown popovers, syntax-highlighted split Source Inspector with partial-branch & surviving-mutant gutters, grouped Advisory Panel, Markdown checklist export, **Copy Agent Prompt**, live **Run Coverage Now** drawer, and on-demand **Run Mutation Audit**.
+* **`TransportClient` Boundary (`@ata/shared`)** — All UI components communicate strictly through the `TransportClient` interface (implemented today over localhost HTTP/SSE in `HttpTransportClient`, keeping the UI decoupled for alternative hosts such as Tauri).
+* **Analysis Core (`@ata/core`)** — Workspace detection, ecosystem noise exclusions, coverage path rebasing, stale-report detection, 90-day Git churn & diff mapping, test-to-source file linking, symbol-first log-damped Risk Score ranking, V1 deterministic advisory rules, Markdown/prompt exporters, and safe child-process runner orchestration.
+* **Polyglot Ecosystem Adapters**
+  * **Node.js / TypeScript (`@ata/adapter-node-ts`)** — Istanbul JSON, LCOV, and Cobertura XML parsers + TypeScript Compiler API (`ts.createSourceFile`) AST extractor + StrykerJS mutation adapter.
+  * **.NET / C# (`@ata/adapter-dotnet` + `tools/dotnet-ast-analyzer`)** — Cobertura XML & Coverlet JSON parsers with C# async/lambda state-machine demangling + batch Roslyn `CSharpSyntaxTree` CLI helper + Stryker.NET mutation adapter.
+
+## Prerequisites & Local Build
+
+* **Node.js:** `24+`
+* **pnpm:** `9+`
+* **.NET SDK:** `9.0` or `10.0` (required to compile `tools/dotnet-ast-analyzer` and run .NET fixture analysis)
+
+```bash
+pnpm install --frozen-lockfile
+pnpm build
+dotnet build tools/dotnet-ast-analyzer/DotNetAstAnalyzer.csproj --nologo
+```
+
+## CLI Usage
+
+### Launch the Browser Workbench
+
+```bash
+# Analyze a repository and open the web workbench in your default browser
+node packages/cli/dist/cli.js [repo-path] [options]
+
+# Options:
+#   -p, --port <number>   Port to bind on 127.0.0.1 (default: 4173; 0 for ephemeral)
+#   -r, --report <path>   Coverage report file, directory, or dir/* glob (repeatable)
+#       --no-open         Do not automatically open the browser
+#   -h, --help            Show help
+```
+
+Example against the included polyglot sample fixture:
+
+```bash
+node packages/cli/dist/cli.js fixtures/polyglot-sample --report "golden-reports/*" --no-open
+```
+
+When linked or installed globally (`ata` binary), invoke `ata [repo-path] [options]` directly.
+
+### Headless Scan Mode (`ata scan`)
+
+Run analysis with zero HTTP server startup for CI pipelines or automated agent workflows:
+
+```bash
+# JSON output (full WorkspaceAnalysis schema)
+node packages/cli/dist/cli.js scan [repo-path] --format json
+
+# Markdown review checklist filtered to the current Git diff
+node packages/cli/dist/cli.js scan [repo-path] --diff --base main --format markdown
+
+# Fail CI (exit code 1) if high/critical advisories or high-risk symbols are detected
+node packages/cli/dist/cli.js scan [repo-path] --report "golden-reports/*" --format json --fail-on-high-risk
+```
+
+Supported `ata scan` flags: `--diff`, `--base <ref>`, `-r, --report <path>`, `-f, --format json|markdown`, `--fail-on-high-risk`, `-h, --help`.
+
+## Supported Coverage Formats & Normalization
+
+| Ecosystem | Format | Typical Report File |
+| :--- | :--- | :--- |
+| **Node.js / TypeScript** | Istanbul JSON | `coverage-final.json` |
+| **Node.js / TypeScript** | LCOV | `lcov.info` |
+| **Node.js / TypeScript** | Cobertura XML | `cobertura-coverage.xml` |
+| **.NET (C#)** | Cobertura XML | `coverage.cobertura.xml` |
+| **.NET (C#)** | Coverlet JSON | `coverage.json` |
+
+Key normalization features:
+
+* **C# Async & Lambda State-Machine Demangling** — Compiler-generated classes (`<MethodAsync>d__N`, `<>c__DisplayClass*`) are folded back into their enclosing C# method line and branch spans so async `catch` blocks and lambdas attribute accurately.
+* **Coverage Path Rebasing** — Maps CI/Docker container prefixes (e.g., `/workspace/...`, `C:\build\...`) back to local repository-relative POSIX paths.
+* **Stale Report Detection** — Flags files whose source `mtime` exceeds their coverage report `mtime` with prominent warnings in both the Priority Queue and Source Inspector.
+* **Noise Exclusions** — Excludes declaration files (`*.d.ts`), barrel re-exports (`index.ts`), database migrations (`Migrations/`), generated designer files (`*.Designer.cs`), and auto-property DTO records so rankings stay focused on real logic.
+
+## Optional Mutation Audits (StrykerJS & Stryker.NET)
+
+Deterministic coverage analysis cannot catch 100%-covered boundary bugs (such as `age >= 18` tested only with `age = 25`). You can run on-demand, single-file mutation audits directly from the Advisory Panel's **Run Mutation Audit** button (or via `POST /api/mutation-audit`).
+
+Mutation tooling is **optional**. When missing, the workbench shows a non-fatal setup notice with the exact command to install it:
+
+* **Node.js / TypeScript (StrykerJS)**
+
+  ```bash
+  pnpm add -D @stryker-mutator/core @stryker-mutator/vitest-runner
+  ```
+
+* **.NET / C# (Stryker.NET)**
+
+  ```bash
+  # Global install
+  dotnet tool install -g dotnet-stryker
+
+  # Or local repository tool manifest
+  dotnet new tool-manifest && dotnet tool install dotnet-stryker
+  ```
+
+When surviving or uncovered mutants are returned, AppTestingAdvisor adds inline gutter markers, elevates the file and symbol Risk Score, and surfaces a high-severity `surviving-mutant` advisory.
+
+## Contributing
+
+### Adding a New Ecosystem Adapter (e.g., Python or Go)
+
+1. **Create a workspace package** under `packages/adapter-<lang>` (following `packages/adapter-node-ts` or `packages/adapter-dotnet`) referencing `@ata/shared` and `@ata/core`.
+2. **Implement coverage parsing** returning normalized file line/branch maps (reusing `PathRebaser` from `@ata/core` for CI/Docker prefix normalization).
+3. **Implement AST extraction & reconciliation** to emit symbols, cyclomatic complexity, error paths (`try/except`, `if err != nil`), and branch spans aligned to the normalized contract in `@ata/shared`.
+4. **Register detection & exclusions** in `packages/core/src/detector.ts` and `packages/core/src/exclusions.ts`, and wire the adapter into `packages/server/src/analyzer.ts` and `packages/core/src/runner.ts`.
+5. **Add fixture tests** verifying coverage parity, AST extraction, and Risk Score ranking alongside existing unit and E2E benchmark suites.
+
+### Verification Gates
+
+Run the full verification suite before opening a PR:
+
+```bash
+dotnet build tools/dotnet-ast-analyzer/DotNetAstAnalyzer.csproj --nologo
+pnpm install --frozen-lockfile
+pnpm lint
+pnpm typecheck
+pnpm build
+pnpm test
+```
+
 ## Documentation
 
 * **[Architecture & Design Specification](./test-coverage-application-review-gui-design.md)** — Core assumptions, Web vs. Desktop shell architecture, Normalized Analysis Model, Node/TS & .NET adapters, symbol-first Risk Score math, and V1–V2 advisory rules.

@@ -113,6 +113,13 @@ export function App({ transport }: AppProps) {
   const [isStartingRun, setIsStartingRun] = useState(false);
   const [isCancellingRun, setIsCancellingRun] = useState(false);
 
+  // T17 Single-file mutation audit state
+  const [isRunningMutationAudit, setIsRunningMutationAudit] = useState(false);
+  const [mutationNotice, setMutationNotice] = useState<{
+    filePath: string;
+    message: string;
+  } | null>(null);
+
   const unsubscribeRunRef = useRef<(() => void) | null>(null);
   const logSeqRef = useRef(0);
   const toastSeqRef = useRef(0);
@@ -209,6 +216,7 @@ export function App({ transport }: AppProps) {
       setSelectedFilePath(null);
       setFileDetail(null);
       setFileError(null);
+      setMutationNotice(null);
       setWorkspaceError(null);
     },
     [transport],
@@ -283,6 +291,7 @@ export function App({ transport }: AppProps) {
       setSelectedFilePath(filePath);
       setIsLoadingFile(true);
       setFileError(null);
+      setMutationNotice(null);
       try {
         const detail = await transport.getFileDetail(analysis.workspacePath, filePath);
         setFileDetail(detail);
@@ -300,6 +309,7 @@ export function App({ transport }: AppProps) {
     setSelectedFilePath(null);
     setFileDetail(null);
     setFileError(null);
+    setMutationNotice(null);
   }, []);
 
   const handleExportChecklist = useCallback(
@@ -399,6 +409,59 @@ export function App({ transport }: AppProps) {
       }
     },
     [analysis, showToast, transport],
+  );
+
+  const handleRunMutationAudit = useCallback(
+    async (filePath: string) => {
+      const active = analysisRef.current;
+      if (!active) {
+        return;
+      }
+      const fileRecord =
+        fileDetail?.file.path === filePath
+          ? fileDetail.file
+          : active.files.find((f) => f.path === filePath);
+      if (!fileRecord) {
+        return;
+      }
+
+      setIsRunningMutationAudit(true);
+      setMutationNotice(null);
+      try {
+        const result = await transport.startMutationAudit({
+          workspacePath: active.workspacePath,
+          filePath,
+          ecosystem: fileRecord.ecosystem,
+        });
+
+        if (result.status === "unavailable") {
+          setMutationNotice({ filePath, message: result.setupHint });
+          return;
+        }
+
+        const refreshed = await transport.getAnalysis(active.workspacePath, {
+          diffOnly: diffOnlyRef.current,
+        });
+        setAnalysis(refreshed);
+        if (selectedFilePathRef.current === filePath) {
+          const updatedDetail = await transport.getFileDetail(refreshed.workspacePath, filePath);
+          setFileDetail(updatedDetail);
+        }
+
+        const count = result.survivingMutants.length;
+        showToast(
+          count > 0 ? "info" : "success",
+          count > 0
+            ? `Mutation audit completed — ${count} surviving ${count === 1 ? "mutant" : "mutants"} found.`
+            : "Mutation audit completed — no surviving mutants detected.",
+        );
+      } catch (err) {
+        showToast("error", err instanceof Error ? err.message : "Failed to run mutation audit.");
+      } finally {
+        setIsRunningMutationAudit(false);
+      }
+    },
+    [fileDetail, showToast, transport],
   );
 
   const handleRunEvent = useCallback(
@@ -650,6 +713,12 @@ export function App({ transport }: AppProps) {
             onCopyAgentPrompt={(symbolId) => void handleCopyAgentPrompt(selectedFilePath, symbolId)}
             isCopyingPrompt={isCopyingPrompt}
             copiedPromptSymbolId={copiedPromptSymbolId}
+            onRunMutationAudit={() => void handleRunMutationAudit(selectedFilePath)}
+            isRunningMutationAudit={isRunningMutationAudit}
+            mutationNotice={
+              mutationNotice?.filePath === selectedFilePath ? mutationNotice.message : null
+            }
+            onDismissMutationNotice={() => setMutationNotice(null)}
           />
         ) : (
           <>
