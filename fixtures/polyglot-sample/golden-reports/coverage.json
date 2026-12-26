@@ -1,0 +1,499 @@
+{
+  "DotNetApi.dll": {
+    "/Users/seanrafferty/.gemini/antigravity/worktrees/876b6942-16d4-4dc3-8340-060bd506eff8/swarm-fixtures-0a11a0df/fixtures/polyglot-sample/dotnet-api/src/DotNetApi/DiscountCalculator.cs": {
+      "DotNetApi.DiscountCalculator": {
+        "System.Decimal DotNetApi.DiscountCalculator::CalculateDiscount(System.Decimal,System.String)": {
+          "Lines": {
+            "12": 1,
+            "13": 1,
+            "14": 1,
+            "15": 1,
+            "16": 0,
+            "17": 1,
+            "18": 0,
+            "19": 0,
+            "20": 1,
+            "22": 1,
+            "23": 1
+          },
+          "Branches": [
+            {
+              "Line": 13,
+              "Offset": 3,
+              "EndOffset": 5,
+              "Path": 0,
+              "Ordinal": 0,
+              "Hits": 0
+            },
+            {
+              "Line": 13,
+              "Offset": 3,
+              "EndOffset": 11,
+              "Path": 1,
+              "Ordinal": 1,
+              "Hits": 1
+            },
+            {
+              "Line": 14,
+              "Offset": 27,
+              "EndOffset": 29,
+              "Path": 0,
+              "Ordinal": 2,
+              "Hits": 1
+            },
+            {
+              "Line": 14,
+              "Offset": 40,
+              "EndOffset": 42,
+              "Path": 0,
+              "Ordinal": 4,
+              "Hits": 0
+            },
+            {
+              "Line": 14,
+              "Offset": 27,
+              "EndOffset": 57,
+              "Path": 1,
+              "Ordinal": 3,
+              "Hits": 0
+            },
+            {
+              "Line": 14,
+              "Offset": 40,
+              "EndOffset": 71,
+              "Path": 1,
+              "Ordinal": 5,
+              "Hits": 1
+            },
+            {
+              "Line": 14,
+              "Offset": 53,
+              "EndOffset": 85,
+              "Path": 1,
+              "Ordinal": 7,
+              "Hits": 0
+            },
+            {
+              "Line": 14,
+              "Offset": 53,
+              "EndOffset": 98,
+              "Path": 0,
+              "Ordinal": 6,
+              "Hits": 0
+            }
+          ]
+        }
+      }
+    },
+    "/Users/seanrafferty/.gemini/antigravity/worktrees/876b6942-16d4-4dc3-8340-060bd506eff8/swarm-fixtures-0a11a0df/fixtures/polyglot-sample/dotnet-api/src/DotNetApi/EligibilityService.cs": {
+      "DotNetApi.EligibilityService": {
+        "System.Boolean DotNetApi.EligibilityService::IsEligible(System.Int32)": {
+          "Lines": {
+            "11": 1,
+            "12": 1,
+            "13": 1
+          },
+          "Branches": []
+        }
+      }
+    },
+    "/Users/seanrafferty/.gemini/antigravity/worktrees/876b6942-16d4-4dc3-8340-060bd506eff8/swarm-fixtures-0a11a0df/fixtures/polyglot-sample/dotnet-api/src/DotNetApi/OrderProcessor.cs": {
+      "DotNetApi.OrderProcessingResult": {
+        "System.Boolean DotNetApi.OrderProcessingResult::get_Ok()": {
+          "Lines": {
+            "9": 9
+          },
+          "Branches": []
+        }
+      },
+      "DotNetApi.OrderProcessor/<>c__DisplayClass0_0": {
+        "System.Boolean DotNetApi.OrderProcessor/<>c__DisplayClass0_0::<ProcessAsync>b__0(System.String)": {
+          "Lines": {
+            "31": 4
+          },
+          "Branches": []
+        }
+      },
+      "DotNetApi.OrderProcessor/<ProcessAsync>d__0": {
+        "System.Void DotNetApi.OrderProcessor/<ProcessAsync>d__0::MoveNext()": {
+          "Lines": {
+            "24": 3,
+            "25": 3,
+            "26": 1,
+            "27": 1,
+            "30": 2,
+            "34": 2,
+            "35": 2,
+            "36": 2,
+            "37": 1,
+            "38": 1,
+            "39": 1,
+            "41": 2,
+            "43": 0,
+            "44": 0,
+            "45": 0,
+            "47": 3
+          },
+          "Branches": [
+            {
+              "Line": 25,
+              "Offset": 40,
+              "EndOffset": 42,
+              "Path": 0,
+              "Ordinal": 0,
+              "Hits": 1
+            },
+            {
+              "Line": 25,
+              "Offset": 40,
+              "EndOffset": 61,
+              "Path": 1,
+              "Ordinal": 1,
+              "Hits": 2
+            },
+            {
+              "Line": 36,
+              "Offset": 279,
+              "EndOffset": 281,
+              "Path": 0,
+              "Ordinal": 2,
+              "Hits": 1
+            },
+            {
+              "Line": 36,
+              "Offset": 279,
+              "EndOffset": 406,
+              "Path": 1,
+              "Ordinal": 3,
+              "Hits": 2
+            }
+          ]
+        }
+      }
+    },
+    "/Users/seanrafferty/.gemini/antigravity/worktrees/876b6942-16d4-4dc3-8340-060bd506eff8/swarm-fixtures-0a11a0df/fixtures/polyglot-sample/dotnet-api/src/DotNetApi/OrdersController.cs": {
+      "DotNetApi.OrdersController": {
+        "Microsoft.AspNetCore.Mvc.IActionResult DotNetApi.OrdersController::ArchiveOrder(System.String,System.String)": {
+          "Lines": {
+            "17": 0,
+            "18": 0,
+            "19": 0,
+            "20": 0,
+            "23": 0,
+            "24": 0,
+            "25": 0,
+            "28": 0,
+            "29": 0
+          },
+          "Branches": [
+            {
+              "Line": 18,
+              "Offset": 9,
+              "EndOffset": 11,
+              "Path": 0,
+              "Ordinal": 0,
+              "Hits": 0
+            },
+            {
+              "Line": 18,
+              "Offset": 9,
+              "EndOffset": 31,
+              "Path": 1,
+              "Ordinal": 1,
+              "Hits": 0
+            },
+            {
+              "Line": 23,
+              "Offset": 39,
+              "EndOffset": 41,
+              "Path": 0,
+              "Ordinal": 2,
+              "Hits": 0
+            },
+            {
+              "Line": 23,
+              "Offset": 39,
+              "EndOffset": 61,
+              "Path": 1,
+              "Ordinal": 3,
+              "Hits": 0
+            }
+          ]
+        }
+      }
+    },
+    "/Users/seanrafferty/.gemini/antigravity/worktrees/876b6942-16d4-4dc3-8340-060bd506eff8/swarm-fixtures-0a11a0df/fixtures/polyglot-sample/dotnet-api/src/DotNetApi/PricingEngine.cs": {
+      "DotNetApi.LineItem": {
+        "System.Decimal DotNetApi.LineItem::get_UnitPrice()": {
+          "Lines": {
+            "3": 20
+          },
+          "Branches": []
+        }
+      },
+      "DotNetApi.PricingEngine": {
+        "System.Decimal DotNetApi.PricingEngine::ComputeOrderTotal(System.Collections.Generic.IReadOnlyList`1<DotNetApi.LineItem>,System.String,System.Boolean)": {
+          "Lines": {
+            "13": 3,
+            "14": 3,
+            "15": 3,
+            "17": 17,
+            "18": 4,
+            "19": 4,
+            "20": 4,
+            "21": 4,
+            "22": 1,
+            "23": 1,
+            "24": 2,
+            "25": 4,
+            "27": 4,
+            "28": 4,
+            "29": 2,
+            "30": 2,
+            "31": 2,
+            "32": 4,
+            "34": 3,
+            "35": 3,
+            "36": 1,
+            "37": 1,
+            "38": 1,
+            "39": 2,
+            "40": 1,
+            "41": 1,
+            "42": 1,
+            "44": 3,
+            "45": 3,
+            "46": 3
+          },
+          "Branches": [
+            {
+              "Line": 17,
+              "Offset": 209,
+              "EndOffset": 31,
+              "Path": 1,
+              "Ordinal": 7,
+              "Hits": 4
+            },
+            {
+              "Line": 20,
+              "Offset": 92,
+              "EndOffset": 94,
+              "Path": 0,
+              "Ordinal": 0,
+              "Hits": 3
+            },
+            {
+              "Line": 20,
+              "Offset": 92,
+              "EndOffset": 110,
+              "Path": 1,
+              "Ordinal": 1,
+              "Hits": 1
+            },
+            {
+              "Line": 20,
+              "Offset": 106,
+              "EndOffset": 132,
+              "Path": 1,
+              "Ordinal": 3,
+              "Hits": 1
+            },
+            {
+              "Line": 20,
+              "Offset": 106,
+              "EndOffset": 154,
+              "Path": 0,
+              "Ordinal": 2,
+              "Hits": 2
+            },
+            {
+              "Line": 28,
+              "Offset": 188,
+              "EndOffset": 190,
+              "Path": 0,
+              "Ordinal": 4,
+              "Hits": 2
+            },
+            {
+              "Line": 28,
+              "Offset": 188,
+              "EndOffset": 201,
+              "Path": 1,
+              "Ordinal": 5,
+              "Hits": 4
+            },
+            {
+              "Line": 17,
+              "Offset": 209,
+              "EndOffset": 214,
+              "Path": 0,
+              "Ordinal": 6,
+              "Hits": 3
+            },
+            {
+              "Line": 35,
+              "Offset": 252,
+              "EndOffset": 254,
+              "Path": 0,
+              "Ordinal": 8,
+              "Hits": 1
+            },
+            {
+              "Line": 35,
+              "Offset": 252,
+              "EndOffset": 270,
+              "Path": 1,
+              "Ordinal": 9,
+              "Hits": 2
+            },
+            {
+              "Line": 39,
+              "Offset": 285,
+              "EndOffset": 287,
+              "Path": 0,
+              "Ordinal": 10,
+              "Hits": 1
+            },
+            {
+              "Line": 39,
+              "Offset": 285,
+              "EndOffset": 302,
+              "Path": 1,
+              "Ordinal": 11,
+              "Hits": 3
+            },
+            {
+              "Line": 44,
+              "Offset": 303,
+              "EndOffset": 305,
+              "Path": 0,
+              "Ordinal": 12,
+              "Hits": 2
+            },
+            {
+              "Line": 44,
+              "Offset": 318,
+              "EndOffset": 320,
+              "Path": 0,
+              "Ordinal": 14,
+              "Hits": 1
+            },
+            {
+              "Line": 44,
+              "Offset": 318,
+              "EndOffset": 329,
+              "Path": 1,
+              "Ordinal": 15,
+              "Hits": 1
+            },
+            {
+              "Line": 44,
+              "Offset": 303,
+              "EndOffset": 336,
+              "Path": 1,
+              "Ordinal": 13,
+              "Hits": 1
+            }
+          ]
+        }
+      }
+    },
+    "/Users/seanrafferty/.gemini/antigravity/worktrees/876b6942-16d4-4dc3-8340-060bd506eff8/swarm-fixtures-0a11a0df/fixtures/polyglot-sample/dotnet-api/src/DotNetApi/Sample.Designer.cs": {
+      "DotNetApi.Sample": {
+        "System.String DotNetApi.Sample::GetResource(System.String)": {
+          "Lines": {
+            "15": 0,
+            "16": 0,
+            "17": 0
+          },
+          "Branches": [
+            {
+              "Line": 16,
+              "Offset": 15,
+              "EndOffset": 17,
+              "Path": 0,
+              "Ordinal": 0,
+              "Hits": 0
+            },
+            {
+              "Line": 16,
+              "Offset": 15,
+              "EndOffset": 24,
+              "Path": 1,
+              "Ordinal": 1,
+              "Hits": 0
+            }
+          ]
+        },
+        "System.Void DotNetApi.Sample::.ctor()": {
+          "Lines": {
+            "8": 0,
+            "9": 0,
+            "10": 0,
+            "11": 0,
+            "12": 0
+          },
+          "Branches": []
+        }
+      }
+    },
+    "/Users/seanrafferty/.gemini/antigravity/worktrees/876b6942-16d4-4dc3-8340-060bd506eff8/swarm-fixtures-0a11a0df/fixtures/polyglot-sample/dotnet-api/src/DotNetApi/Models/OrderDto.cs": {
+      "DotNetApi.Models.OrderDto": {
+        "System.Guid DotNetApi.Models.OrderDto::get_Id()": {
+          "Lines": {
+            "7": 0
+          },
+          "Branches": []
+        },
+        "System.String DotNetApi.Models.OrderDto::get_CustomerEmail()": {
+          "Lines": {
+            "8": 0
+          },
+          "Branches": []
+        },
+        "System.Decimal DotNetApi.Models.OrderDto::get_TotalAmount()": {
+          "Lines": {
+            "9": 0
+          },
+          "Branches": []
+        },
+        "System.String DotNetApi.Models.OrderDto::get_Status()": {
+          "Lines": {
+            "10": 0
+          },
+          "Branches": []
+        },
+        "System.Void DotNetApi.Models.OrderDto::.ctor(System.Guid,System.String,System.Decimal,System.String)": {
+          "Lines": {
+            "6": 0
+          },
+          "Branches": []
+        }
+      }
+    },
+    "/Users/seanrafferty/.gemini/antigravity/worktrees/876b6942-16d4-4dc3-8340-060bd506eff8/swarm-fixtures-0a11a0df/fixtures/polyglot-sample/dotnet-api/src/DotNetApi/Migrations/Init.cs": {
+      "DotNetApi.Migrations.Init": {
+        "System.Collections.Generic.IReadOnlyList`1<System.String> DotNetApi.Migrations.Init::Up()": {
+          "Lines": {
+            "9": 0,
+            "10": 0,
+            "11": 0,
+            "12": 0,
+            "13": 0,
+            "14": 0,
+            "15": 0
+          },
+          "Branches": []
+        },
+        "System.Collections.Generic.IReadOnlyList`1<System.String> DotNetApi.Migrations.Init::Down()": {
+          "Lines": {
+            "18": 0,
+            "19": 0,
+            "20": 0
+          },
+          "Branches": []
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,8 @@
+# Local build and test artifacts (do NOT ignore golden-reports/)
+ts-app/node_modules/
+ts-app/coverage/
+ts-app/dist/
+dotnet-api/**/bin/
+dotnet-api/**/obj/
+dotnet-api/**/TestResults/
+.DS_Store
