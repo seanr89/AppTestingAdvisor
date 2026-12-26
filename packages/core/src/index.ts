@@ -1,3 +1,4 @@
+export * from "./advisory-engine.js";
 export * from "./detector.js";
 export * from "./exclusions.js";
 export * from "./git-service.js";
