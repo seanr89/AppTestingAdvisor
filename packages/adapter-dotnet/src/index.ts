@@ -1,0 +1,6 @@
+export * from "./cobertura-parser.js";
+export * from "./coverage-aggregator.js";
+export { toBranchSpans } from "./coverage-math.js";
+export * from "./coverlet-json-parser.js";
+export * from "./state-machine-demangler.js";
+export * from "./types.js";
