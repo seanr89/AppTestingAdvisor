@@ -14,27 +14,32 @@ AppTestingAdvisor runs entirely on your machine with zero cloud dependencies:
   * **Node.js / TypeScript (`@ata/adapter-node-ts`)** — Istanbul JSON, LCOV, and Cobertura XML parsers + TypeScript Compiler API (`ts.createSourceFile`) AST extractor + StrykerJS mutation adapter.
   * **.NET / C# (`@ata/adapter-dotnet` + `tools/dotnet-ast-analyzer`)** — Cobertura XML & Coverlet JSON parsers with C# async/lambda state-machine demangling + batch Roslyn `CSharpSyntaxTree` CLI helper + Stryker.NET mutation adapter.
 
-## Quickstart with `make`
+### Package Map
 
-A root `Makefile` wraps dependency installation, full-stack builds (TypeScript packages, Vite UI, and the .NET Roslyn AST analyzer), local serving, and verification:
-
-```bash
-make help                                   # List all targets & variables
-make install                                # pnpm install + dotnet restore
-make build                                  # Build Roslyn analyzer, packages, and UI dist
-make demo                                   # Build & launch workbench on fixtures/polyglot-sample
-make run REPO=/path/to/repo REPORT=coverage # Build & launch against any local repository
-make dev REPO=fixtures/polyglot-sample      # Run backend (4173) + Vite HMR UI (5173) together
-make scan REPO=fixtures/polyglot-sample FORMAT=markdown
-make check                                  # Build analyzer + lint + typecheck + test
-make clean                                  # Remove dist, tsbuildinfo, and .NET bin/obj outputs
-```
+| Package / Directory | Purpose |
+| :--- | :--- |
+| `packages/shared` | Zod Normalized Analysis Model schema, `TransportClient` types, Risk Score math |
+| `packages/core` | Detector, exclusions, path rebaser, staleness, Git churn/diff, test linker, advisory rules, exporters, runner |
+| [`packages/adapter-node-ts`](./packages/adapter-node-ts/README.md) | Node/TS coverage parsers, TS AST extractor & reconciler, StrykerJS adapter |
+| [`packages/adapter-dotnet`](./packages/adapter-dotnet/README.md) | .NET coverage parsers, C# state-machine demangler, Roslyn bridge & reconciler, Stryker.NET adapter |
+| [`packages/server`](./packages/server/README.md) | Localhost `127.0.0.1` HTTP/SSE API server & security middleware |
+| [`packages/cli`](./packages/cli/README.md) | `ata` workbench launcher & headless `ata scan` CLI |
+| [`packages/ui`](./packages/ui/README.md) | React 19 + Vite + Tailwind v4 browser workbench UI |
+| [`tools/dotnet-ast-analyzer`](./tools/dotnet-ast-analyzer/README.md) | Batch Roslyn `CSharpSyntaxTree` CLI helper (`net9.0`, `RollForward=Major`) |
+| `fixtures/polyglot-sample` | Seeded `ts-app` + `dotnet-api` fixture workspace with golden reports & `EXPECTED_GAPS.json` |
 
 ## Prerequisites & Local Build
 
 * **Node.js:** `24+`
 * **pnpm:** `9+`
-* **.NET SDK:** `9.0` or `10.0` (required to compile `tools/dotnet-ast-analyzer` and run .NET fixture analysis)
+* **.NET SDK:** `9.0` or `10.0` (required to compile `tools/dotnet-ast-analyzer` and run .NET AST analysis)
+
+```bash
+make install   # pnpm install + dotnet restore
+make build     # Build Roslyn analyzer, TS packages, and Vite UI dist
+```
+
+Or without `make`:
 
 ```bash
 pnpm install --frozen-lockfile
@@ -42,12 +47,54 @@ pnpm build
 dotnet build tools/dotnet-ast-analyzer/DotNetAstAnalyzer.csproj --nologo
 ```
 
+## Quickstart with `make`
+
+The root [Makefile](./Makefile) wraps full-stack builds, local serving, headless scans, and verification:
+
+```bash
+make help                                              # List all targets & variables
+make demo                                              # Build & launch workbench on fixtures/polyglot-sample
+make run REPO=/path/to/repo REPORT=/abs/path/coverage  # Build & launch against any local repository
+make dev REPO=fixtures/polyglot-sample                 # Backend (127.0.0.1:4173) + Vite HMR UI (127.0.0.1:5173)
+make scan REPO=fixtures/polyglot-sample FORMAT=markdown
+make scan REPO=. DIFF=1 BASE=main FORMAT=json          # Pipeable clean JSON on stdout (build logs go to stderr)
+make check                                             # Build analyzer + lint + typecheck + test
+make clean                                             # Remove dist, tsbuildinfo, and .NET bin/obj outputs
+```
+
+Key `Makefile` variables: `REPO`, `REPORT`, `PORT` (`4173`), `UI_PORT` (`5173`), `FORMAT` (`markdown`|`json`), `DIFF` (`0`|`1`), `BASE`, `FAIL_ON_HIGH_RISK` (`0`|`1`), and `NO_OPEN` (`0`|`1`).
+
+## End-to-End Walkthroughs
+
+### Reviewing a Node.js / TypeScript Repository
+
+1. Generate an Istanbul JSON (preferred for exact branch column spans) or LCOV report:
+   ```bash
+   npx vitest run --coverage   # or jest --coverage / c8 npm test
+   ```
+2. Launch AppTestingAdvisor (or use `make run`):
+   ```bash
+   node packages/cli/dist/cli.js /path/to/ts-repo --report /path/to/ts-repo/coverage
+   ```
+3. Triage the highest-risk symbols in the **Priority Queue**, click any finding in the **Advisory Panel** to jump to the exact lines, and click **Copy Agent Prompt** to paste a tightly scoped remediation prompt into your coding agent.
+
+### Reviewing a .NET (C#) Repository
+
+1. Collect Cobertura XML or Coverlet JSON coverage:
+   ```bash
+   dotnet test --collect:"XPlat Code Coverage"
+   ```
+2. Launch AppTestingAdvisor:
+   ```bash
+   node packages/cli/dist/cli.js /path/to/dotnet-repo
+   ```
+   `TestResults/**/coverage.cobertura.xml` and `coverage.json` reports are auto-discovered, and compiler-generated async/lambda state machines (`<MethodAsync>d__N`, `<>c__DisplayClass*`) are demangled back into their declaring C# methods automatically.
+
 ## CLI Usage
 
 ### Launch the Browser Workbench
 
 ```bash
-# Analyze a repository and open the web workbench in your default browser
 node packages/cli/dist/cli.js [repo-path] [options]
 
 # Options:
@@ -55,12 +102,6 @@ node packages/cli/dist/cli.js [repo-path] [options]
 #   -r, --report <path>   Coverage report file, directory, or dir/* glob (repeatable)
 #       --no-open         Do not automatically open the browser
 #   -h, --help            Show help
-```
-
-Example against the included polyglot sample fixture:
-
-```bash
-node packages/cli/dist/cli.js fixtures/polyglot-sample --report "golden-reports/*" --no-open
 ```
 
 When linked or installed globally (`ata` binary), invoke `ata [repo-path] [options]` directly.
@@ -123,6 +164,14 @@ Mutation tooling is **optional**. When missing, the workbench shows a non-fatal 
 
 When surviving or uncovered mutants are returned, AppTestingAdvisor adds inline gutter markers, elevates the file and symbol Risk Score, and surfaces a high-severity `surviving-mutant` advisory.
 
+## Troubleshooting
+
+* **`.NET` AST symbols missing or warning shown** — Ensure the .NET 9 or 10 SDK is installed and run `make build-analyzer`. The server gracefully falls back to coverage-only records if `DotNetAstAnalyzer.dll` is unavailable.
+* **`0 files` returned with `--report`** — Relative `--report` paths resolve relative to `[repo-path]`; pass either a repo-relative path (e.g., `golden-reports`) or an absolute path.
+* **Stale coverage warning banner** — Source files were modified after the coverage report timestamp. Click **Run Coverage Now** in the workbench (or re-run your test suite) to refresh.
+* **`make dev` proxy port** — Vite proxies `/api` to `http://127.0.0.1:4173`; if you override `PORT`, keep the default `4173` during HMR dev or update `packages/ui/vite.config.ts`.
+* **`403 Forbidden` on API mutations** — Mutating endpoints require the per-session `X-ATA-Token` header (or `ata_token` cookie set by opening the printed bootstrap URL) and a matching `127.0.0.1` / `localhost` `Host` & `Origin`.
+
 ## Contributing
 
 ### Adding a New Ecosystem Adapter (e.g., Python or Go)
@@ -135,7 +184,7 @@ When surviving or uncovered mutants are returned, AppTestingAdvisor adds inline 
 
 ### Verification Gates
 
-Run the full verification suite before opening a PR:
+Run `make check` (or the individual steps below) before opening a PR:
 
 ```bash
 dotnet build tools/dotnet-ast-analyzer/DotNetAstAnalyzer.csproj --nologo
@@ -148,5 +197,7 @@ pnpm test
 
 ## Documentation
 
+* **[AGENTS.md](./AGENTS.md)** — Repository map, architectural/security invariants, commands, and workflows for AI coding agents.
+* **[CHANGELOG.md](./CHANGELOG.md)** — Milestone-by-milestone history across `M0`–`M3` and DX updates.
 * **[Architecture & Design Specification](./test-coverage-application-review-gui-design.md)** — Core assumptions, Web vs. Desktop shell architecture, Normalized Analysis Model, Node/TS & .NET adapters, symbol-first Risk Score math, and V1–V2 advisory rules.
 * **[Implementation Order & Ticket Roadmap](./docs/IMPLEMENTATION_ORDER.md)** — Milestone gates (`M0`–`M3`), Mermaid dependency DAG, parallel execution waves, and full specifications for tickets `T1`–`T18`.
