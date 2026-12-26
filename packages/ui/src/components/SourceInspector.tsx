@@ -1,4 +1,4 @@
-import type { FileDetailResponse } from "@ata/shared";
+import type { AdvisoryItem, FileDetailResponse } from "@ata/shared";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -6,16 +6,14 @@ import {
   ChevronDown,
   ChevronUp,
   FileCode2,
-  FlaskConical,
   GitBranch,
   GitCommitHorizontal,
   Loader2,
   PanelRightClose,
   PanelRightOpen,
-  Sparkles,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   buildLineCoverageMap,
   computeGapTargets,
@@ -27,27 +25,40 @@ import {
   type LineCoverageStatus,
   splitPathDirAndName,
 } from "../lib/coverage";
+import { formatLineRange } from "../lib/risk";
 import { tokenizeSource } from "../lib/syntax-highlight";
+import { AdvisoryPanel } from "./AdvisoryPanel";
 import { coverageTextClass, EcosystemBadge } from "./Badges";
+import { RiskBreakdownPopover } from "./RiskBreakdownPopover";
 
 export interface SourceInspectorProps {
   detail: FileDetailResponse | null;
   isLoading: boolean;
   error: string | null;
   onBack: () => void;
+  /** Optional action bar override for the Advisory Panel (ready for T15/T17). */
+  advisoryHeaderActions?: ReactNode;
 }
 
-function getLineRowClasses(status: LineCoverageStatus, isActiveGap: boolean): string {
-  const ring = isActiveGap ? "ring-1 ring-inset ring-sky-400/70" : "";
+function getLineRowClasses(
+  status: LineCoverageStatus,
+  isHighlighted: boolean,
+  isRangeStart: boolean,
+  isRangeEnd: boolean,
+): string {
+  const rangeEdges = isHighlighted
+    ? `${isRangeStart ? "border-t border-t-sky-400/50" : ""} ${isRangeEnd ? "border-b border-b-sky-400/50" : ""}`
+    : "";
+  const highlight = isHighlighted ? `bg-sky-500/[0.12] ${rangeEdges}` : "";
   switch (status) {
     case "uncovered":
-      return `border-l-[3px] border-l-rose-500 bg-rose-500/[0.08] ${ring}`;
+      return `border-l-[3px] border-l-rose-500 ${isHighlighted ? `bg-rose-500/[0.14] ${rangeEdges}` : "bg-rose-500/[0.08]"}`;
     case "partial-branch":
-      return `border-l-[3px] border-l-amber-400 bg-amber-500/[0.09] ${ring}`;
+      return `border-l-[3px] border-l-amber-400 ${isHighlighted ? `bg-amber-500/[0.15] ${rangeEdges}` : "bg-amber-500/[0.09]"}`;
     case "covered":
-      return `border-l-[3px] border-l-emerald-500/45 bg-transparent hover:bg-slate-800/30 ${ring}`;
+      return `border-l-[3px] border-l-emerald-500/45 ${isHighlighted ? highlight : "bg-transparent hover:bg-slate-800/30"}`;
     default:
-      return `border-l-[3px] border-l-transparent bg-transparent hover:bg-slate-800/20 ${ring}`;
+      return `border-l-[3px] border-l-transparent ${isHighlighted ? highlight : "bg-transparent hover:bg-slate-800/20"}`;
   }
 }
 
@@ -55,19 +66,21 @@ function getGutterAriaLabel(
   lineNumber: number,
   status: LineCoverageStatus,
   hitCount: number | null,
+  inCurrentDiff: boolean,
   partialSummary?: string,
 ): string {
   const hitsSuffix = hitCount !== null ? `, ${hitCount} hits` : "";
+  const diffSuffix = inCurrentDiff ? ", modified in current diff" : "";
   if (status === "partial-branch") {
-    return `Line ${lineNumber}: partial branch${partialSummary ? ` — ${partialSummary}` : ""}${hitsSuffix}`;
+    return `Line ${lineNumber}: partial branch${partialSummary ? ` — ${partialSummary}` : ""}${hitsSuffix}${diffSuffix}`;
   }
   if (status === "uncovered") {
-    return `Line ${lineNumber}: uncovered${hitsSuffix}`;
+    return `Line ${lineNumber}: uncovered${hitsSuffix}${diffSuffix}`;
   }
   if (status === "covered") {
-    return `Line ${lineNumber}: covered${hitsSuffix}`;
+    return `Line ${lineNumber}: covered${hitsSuffix}${diffSuffix}`;
   }
-  return `Line ${lineNumber}: non-executable`;
+  return `Line ${lineNumber}: non-executable${diffSuffix}`;
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -78,10 +91,23 @@ function isEditableElement(target: EventTarget | null): boolean {
   return tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable;
 }
 
-export function SourceInspector({ detail, isLoading, error, onBack }: SourceInspectorProps) {
+export function SourceInspector({
+  detail,
+  isLoading,
+  error,
+  onBack,
+  advisoryHeaderActions,
+}: SourceInspectorProps) {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [activeGapIndex, setActiveGapIndex] = useState<number>(-1);
-  const [flashedLine, setFlashedLine] = useState<number | null>(null);
+  const [activeAdvisoryRange, setActiveAdvisoryRange] = useState<{
+    startLine: number;
+    endLine: number;
+  } | null>(null);
+  const [flashedRange, setFlashedRange] = useState<{
+    startLine: number;
+    endLine: number;
+  } | null>(null);
   const lineRefs = useRef<Map<number, HTMLTableRowElement>>(new Map());
   const flashTimeoutRef = useRef<number | null>(null);
 
@@ -108,6 +134,18 @@ export function SourceInspector({ detail, isLoading, error, onBack }: SourceInsp
     return computeGapTargets(annotations, tokenizedLines.length);
   }, [file, annotations, tokenizedLines.length]);
 
+  const sortedSymbols = useMemo(() => {
+    if (!file) {
+      return [];
+    }
+    return [...file.symbols].sort((a, b) => {
+      if (b.riskScore !== a.riskScore) {
+        return b.riskScore - a.riskScore;
+      }
+      return a.startLine - b.startLine;
+    });
+  }, [file]);
+
   useEffect(() => {
     return () => {
       if (flashTimeoutRef.current !== null) {
@@ -116,25 +154,41 @@ export function SourceInspector({ detail, isLoading, error, onBack }: SourceInsp
     };
   }, []);
 
-  const scrollToLine = useCallback((lineNumber: number) => {
-    const row = lineRefs.current.get(lineNumber);
+  const scrollToRange = useCallback((startLine: number, endLine: number) => {
+    const row = lineRefs.current.get(startLine);
     if (row && typeof row.scrollIntoView === "function") {
       row.scrollIntoView({ behavior: "smooth", block: "center" });
     }
-    setFlashedLine(lineNumber);
+    setFlashedRange({ startLine, endLine });
     if (flashTimeoutRef.current !== null) {
       window.clearTimeout(flashTimeoutRef.current);
     }
     flashTimeoutRef.current = window.setTimeout(() => {
-      setFlashedLine((prev) => (prev === lineNumber ? null : prev));
+      setFlashedRange((prev) =>
+        prev && prev.startLine === startLine && prev.endLine === endLine ? null : prev,
+      );
     }, 1100);
   }, []);
+
+  const handleSelectAdvisory = useCallback(
+    (advisory: AdvisoryItem) => {
+      setActiveGapIndex(-1);
+      const range = {
+        startLine: advisory.startLine,
+        endLine: Math.max(advisory.startLine, advisory.endLine),
+      };
+      setActiveAdvisoryRange(range);
+      scrollToRange(range.startLine, range.endLine);
+    },
+    [scrollToRange],
+  );
 
   const jumpToGap = useCallback(
     (delta: 1 | -1) => {
       if (gapTargets.length === 0) {
         return;
       }
+      setActiveAdvisoryRange(null);
       setActiveGapIndex((prev) => {
         const nextIndex =
           prev === -1
@@ -144,12 +198,12 @@ export function SourceInspector({ detail, isLoading, error, onBack }: SourceInsp
             : (prev + delta + gapTargets.length) % gapTargets.length;
         const target = gapTargets[nextIndex];
         if (target) {
-          scrollToLine(target.lineNumber);
+          scrollToRange(target.lineNumber, target.endLineNumber);
         }
         return nextIndex;
       });
     },
-    [gapTargets, scrollToLine],
+    [gapTargets, scrollToRange],
   );
 
   useEffect(() => {
@@ -172,8 +226,7 @@ export function SourceInspector({ detail, isLoading, error, onBack }: SourceInsp
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [jumpToGap, onBack]);
 
-  const activeGapLine =
-    activeGapIndex >= 0 ? (gapTargets[activeGapIndex]?.lineNumber ?? null) : null;
+  const activeGapTarget = activeGapIndex >= 0 ? (gapTargets[activeGapIndex] ?? null) : null;
 
   if (isLoading) {
     return (
@@ -205,6 +258,7 @@ export function SourceInspector({ detail, isLoading, error, onBack }: SourceInsp
   const partialBranchCount = file.branches.filter(
     (b) => b.isPartial || (b.coveredArms > 0 && b.coveredArms < b.totalArms),
   ).length;
+  const hasDiffLines = file.changedLinesInDiff.length > 0;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-[#1f2837] bg-[#0d1118]">
@@ -227,6 +281,11 @@ export function SourceInspector({ detail, isLoading, error, onBack }: SourceInsp
               <span className="font-semibold text-slate-100">{name}</span>
             </span>
             <EcosystemBadge ecosystem={file.ecosystem} />
+            {file.inCurrentDiff ? (
+              <span className="inline-flex shrink-0 items-center rounded border border-sky-400/45 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-200">
+                In Diff{hasDiffLines ? ` (${file.changedLinesInDiff.length})` : ""}
+              </span>
+            ) : null}
           </div>
         </div>
 
@@ -321,6 +380,15 @@ export function SourceInspector({ detail, isLoading, error, onBack }: SourceInsp
             </span>
             Partial branch
           </span>
+          {hasDiffLines ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                aria-hidden="true"
+                className="inline-block h-3.5 w-1 rounded-full bg-sky-400/85"
+              />
+              Git diff line
+            </span>
+          ) : null}
         </div>
         <span className="hidden font-mono text-[10px] text-slate-500 sm:inline">
           Shortcuts: <kbd className="rounded border border-slate-700 px-1 py-0.25">j</kbd> next gap
@@ -332,7 +400,9 @@ export function SourceInspector({ detail, isLoading, error, onBack }: SourceInsp
       {/* Split Panes */}
       <div
         className={`grid min-h-0 flex-1 ${
-          sidebarOpen ? "grid-cols-1 lg:grid-cols-[1fr_340px]" : "grid-cols-1"
+          sidebarOpen
+            ? "grid-cols-1 lg:grid-cols-[1fr_380px] xl:grid-cols-[1fr_410px]"
+            : "grid-cols-1"
         }`}
       >
         {/* Left Pane: Syntax-Highlighted Source Code Viewer */}
@@ -351,8 +421,27 @@ export function SourceInspector({ detail, isLoading, error, onBack }: SourceInsp
                   inCurrentDiff: false,
                 };
                 const firstPartial = info.partialBranches[0];
-                const isActiveGap = activeGapLine === lineNumber;
-                const isFlashed = flashedLine === lineNumber;
+                const isActiveGap =
+                  activeGapTarget !== null &&
+                  lineNumber >= activeGapTarget.lineNumber &&
+                  lineNumber <= activeGapTarget.endLineNumber;
+                const isActiveAdvisory =
+                  activeAdvisoryRange !== null &&
+                  lineNumber >= activeAdvisoryRange.startLine &&
+                  lineNumber <= activeAdvisoryRange.endLine;
+                const isHighlighted = isActiveGap || isActiveAdvisory;
+                const isRangeStart =
+                  (isActiveAdvisory && lineNumber === activeAdvisoryRange?.startLine) ||
+                  (!isActiveAdvisory && isActiveGap && lineNumber === activeGapTarget?.lineNumber);
+                const isRangeEnd =
+                  (isActiveAdvisory && lineNumber === activeAdvisoryRange?.endLine) ||
+                  (!isActiveAdvisory &&
+                    isActiveGap &&
+                    lineNumber === activeGapTarget?.endLineNumber);
+                const isFlashed =
+                  flashedRange !== null &&
+                  lineNumber >= flashedRange.startLine &&
+                  lineNumber <= flashedRange.endLine;
 
                 return (
                   <tr
@@ -366,16 +455,30 @@ export function SourceInspector({ detail, isLoading, error, onBack }: SourceInsp
                     }}
                     data-line-number={lineNumber}
                     data-coverage-status={info.status}
+                    data-in-diff={info.inCurrentDiff ? "true" : undefined}
+                    data-highlighted={isHighlighted ? "true" : undefined}
                     aria-label={getGutterAriaLabel(
                       lineNumber,
                       info.status,
                       info.hitCount,
+                      info.inCurrentDiff,
                       firstPartial?.missedSummary,
                     )}
-                    className={`${getLineRowClasses(info.status, isActiveGap)} ${
+                    className={`${getLineRowClasses(info.status, isHighlighted, isRangeStart, isRangeEnd)} ${
                       isFlashed ? "code-line-flash" : ""
                     }`}
                   >
+                    {/* Subtle Blue Git Diff Bar */}
+                    <td className="w-1 select-none p-0 align-stretch">
+                      {info.inCurrentDiff ? (
+                        <span
+                          title="Modified in current Git diff"
+                          aria-hidden="true"
+                          className="block h-full min-h-[1.6em] w-1 bg-sky-400/85"
+                        />
+                      ) : null}
+                    </td>
+
                     {/* Accessible Shape/Icon Coverage Gutter */}
                     <td className="w-7 select-none px-1.5 text-center align-top">
                       {info.status === "partial-branch" ? (
@@ -460,11 +563,11 @@ export function SourceInspector({ detail, isLoading, error, onBack }: SourceInsp
         {/* Right Pane: Inspector Sidebar */}
         {sidebarOpen ? (
           <aside
-            aria-label="File coverage details and linked tests"
+            aria-label="File advisory panel and coverage details"
             className="flex min-h-0 flex-col gap-4 overflow-y-auto border-t border-[#1f2837] bg-[#10151f] p-4 lg:border-t-0 lg:border-l"
           >
             {/* Coverage Breakdown */}
-            <section className="rounded-lg border border-[#1f2837] bg-[#141a25] p-3.5">
+            <section className="shrink-0 rounded-lg border border-[#1f2837] bg-[#141a25] p-3.5">
               <h3 className="text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
                 Coverage Breakdown
               </h3>
@@ -505,7 +608,7 @@ export function SourceInspector({ detail, isLoading, error, onBack }: SourceInsp
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-[10px] text-slate-500 uppercase">Churn</dt>
+                  <dt className="text-[10px] text-slate-500 uppercase">Churn (90d)</dt>
                   <dd className="inline-flex items-center justify-center gap-0.5 font-mono text-xs font-medium text-slate-200">
                     <GitCommitHorizontal className="h-3 w-3 text-slate-500" aria-hidden="true" />
                     {file.commits90d}
@@ -520,37 +623,72 @@ export function SourceInspector({ detail, isLoading, error, onBack }: SourceInsp
               </dl>
             </section>
 
-            {/* Linked Test Files */}
-            <section className="rounded-lg border border-[#1f2837] bg-[#141a25] p-3.5">
-              <div className="flex items-center justify-between">
-                <h3 className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
-                  <FlaskConical className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
-                  Linked Test Files
-                </h3>
-                <span className="font-mono text-[10px] text-slate-500">
-                  {file.linkedTestFiles.length}
-                </span>
-              </div>
-              {file.linkedTestFiles.length === 0 ? (
-                <p className="mt-2.5 text-xs text-slate-500">
-                  No matching test files detected for this source file.
-                </p>
-              ) : (
+            {/* Grouped Advisory Panel (T14) with Action Bar Slot & Copyable Linked Tests */}
+            <AdvisoryPanel
+              file={file}
+              activeRange={activeAdvisoryRange}
+              onSelectAdvisory={handleSelectAdvisory}
+              headerActions={advisoryHeaderActions}
+            />
+
+            {/* Symbols & Risk Breakdown */}
+            {sortedSymbols.length > 0 ? (
+              <section
+                aria-label="Symbols and risk breakdown"
+                className="shrink-0 rounded-lg border border-[#1f2837] bg-[#141a25] p-3.5"
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+                    Symbols &amp; Risk
+                  </h3>
+                  <span className="font-mono text-[10px] text-slate-500">
+                    {sortedSymbols.length}
+                  </span>
+                </div>
                 <ul className="mt-2.5 space-y-1.5">
-                  {file.linkedTestFiles.map((testPath) => (
+                  {sortedSymbols.map((sym) => (
                     <li
-                      key={testPath}
-                      className="rounded border border-[#232e40] bg-[#0e131c] px-2.5 py-1.5 font-mono text-[11px] break-all text-slate-200"
+                      key={sym.id}
+                      className="flex items-center justify-between gap-2 rounded border border-[#232e40] bg-[#0e131c] px-2.5 py-1.5"
                     >
-                      {testPath}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveGapIndex(-1);
+                          setActiveAdvisoryRange({
+                            startLine: sym.startLine,
+                            endLine: sym.endLine,
+                          });
+                          scrollToRange(sym.startLine, sym.endLine);
+                        }}
+                        className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                      >
+                        <div className="truncate font-mono text-[11px] font-medium text-slate-100">
+                          {sym.name}
+                        </div>
+                        <div className="flex items-center gap-2 font-mono text-[10px] text-slate-500">
+                          <span>{formatLineRange(sym.startLine, sym.endLine)}</span>
+                          <span>CC {sym.cyclomaticComplexity}</span>
+                          {sym.isExported || sym.visibility === "public" ? (
+                            <span className="text-sky-400/80">public</span>
+                          ) : null}
+                        </div>
+                      </button>
+                      <RiskBreakdownPopover
+                        score={sym.riskScore}
+                        breakdown={sym.riskBreakdown}
+                        subjectLabel={sym.name}
+                        subjectHint={`${sym.visibility} ${sym.kind} · ${formatLineRange(sym.startLine, sym.endLine)}`}
+                        ariaLabel={`Risk score ${sym.riskScore.toFixed(1)} for symbol ${sym.name}. View factor breakdown.`}
+                      />
                     </li>
                   ))}
                 </ul>
-              )}
-            </section>
+              </section>
+            ) : null}
 
             {/* Coverage Gaps Quick Jump */}
-            <section className="rounded-lg border border-[#1f2837] bg-[#141a25] p-3.5">
+            <section className="shrink-0 rounded-lg border border-[#1f2837] bg-[#141a25] p-3.5">
               <div className="flex items-center justify-between">
                 <h3 className="text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
                   Coverage Gaps
@@ -572,8 +710,9 @@ export function SourceInspector({ detail, isLoading, error, onBack }: SourceInsp
                         <button
                           type="button"
                           onClick={() => {
+                            setActiveAdvisoryRange(null);
                             setActiveGapIndex(index);
-                            scrollToLine(target.lineNumber);
+                            scrollToRange(target.lineNumber, target.endLineNumber);
                           }}
                           className={`flex w-full items-start gap-2 rounded-md border px-2 py-1.5 text-left text-[11px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
                             isActive
@@ -605,40 +744,6 @@ export function SourceInspector({ detail, isLoading, error, onBack }: SourceInsp
                       </li>
                     );
                   })}
-                </ul>
-              )}
-            </section>
-
-            {/* Advisory Panel Slot (expanded in T14) */}
-            <section
-              data-testid="advisory-panel-slot"
-              className="rounded-lg border border-dashed border-[#2a364a] bg-[#0e131c]/70 p-3.5"
-            >
-              <div className="flex items-center justify-between">
-                <h3 className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
-                  <Sparkles className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                  Advisories
-                </h3>
-                <span className="font-mono text-[10px] text-slate-500">
-                  {file.advisories.length}
-                </span>
-              </div>
-              {file.advisories.length === 0 ? (
-                <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
-                  Deterministic AST &amp; risk-ranked testing advisories will appear here when
-                  available.
-                </p>
-              ) : (
-                <ul className="mt-2.5 space-y-2">
-                  {file.advisories.map((advisory) => (
-                    <li
-                      key={advisory.id}
-                      className="rounded-md border border-[#232e40] bg-[#141a25] p-2.5 text-[11px]"
-                    >
-                      <div className="font-medium text-slate-100">{advisory.title}</div>
-                      <p className="mt-1 text-slate-400">{advisory.remediationHint}</p>
-                    </li>
-                  ))}
                 </ul>
               )}
             </section>

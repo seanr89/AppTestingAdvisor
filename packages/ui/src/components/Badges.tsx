@@ -43,7 +43,12 @@ export function FreshnessPill({
 
   if (staleFileCount > 0) {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-200">
+      <span
+        role="status"
+        data-testid="workspace-stale-badge"
+        title="One or more source files were modified after their coverage report was generated. Re-run tests to refresh."
+        className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-amber-400/55 bg-amber-500/15 px-2.5 py-0.5 text-xs font-semibold text-amber-100 shadow-sm shadow-amber-950/40"
+      >
         <AlertTriangle className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
         {staleFileCount} Stale {staleFileCount === 1 ? "File" : "Files"}
       </span>

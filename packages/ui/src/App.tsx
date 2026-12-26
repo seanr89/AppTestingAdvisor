@@ -15,6 +15,8 @@ export interface AppProps {
 
 export function App({ transport }: AppProps) {
   const [analysis, setAnalysis] = useState<WorkspaceAnalysis | null>(null);
+  const [diffOnly, setDiffOnly] = useState(false);
+  const [isTogglingDiff, setIsTogglingDiff] = useState(false);
   const [isLoadingWorkspace, setIsLoadingWorkspace] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
@@ -52,12 +54,42 @@ export function App({ transport }: AppProps) {
     async (workspacePath: string) => {
       const next = await transport.selectWorkspace({ path: workspacePath });
       setAnalysis(next);
+      setDiffOnly(false);
       setSelectedFilePath(null);
       setFileDetail(null);
       setFileError(null);
       setWorkspaceError(null);
     },
     [transport],
+  );
+
+  const handleToggleDiffOnly = useCallback(
+    async (nextDiffOnly: boolean) => {
+      if (!analysis) {
+        return;
+      }
+      setIsTogglingDiff(true);
+      setWorkspaceError(null);
+      try {
+        const nextAnalysis = await transport.getAnalysis(analysis.workspacePath, {
+          diffOnly: nextDiffOnly,
+        });
+        setAnalysis(nextAnalysis);
+        setDiffOnly(nextDiffOnly);
+        if (selectedFilePath && !nextAnalysis.files.some((f) => f.path === selectedFilePath)) {
+          setSelectedFilePath(null);
+          setFileDetail(null);
+          setFileError(null);
+        }
+      } catch (err) {
+        setWorkspaceError(
+          err instanceof Error ? err.message : "Failed to filter workspace by Git diff.",
+        );
+      } finally {
+        setIsTogglingDiff(false);
+      }
+    },
+    [analysis, selectedFilePath, transport],
   );
 
   const handleRefreshWorkspace = useCallback(async () => {
@@ -67,7 +99,10 @@ export function App({ transport }: AppProps) {
     setIsRefreshing(true);
     setWorkspaceError(null);
     try {
-      const refreshed = await transport.selectWorkspace({ path: analysis.workspacePath });
+      const scanned = await transport.selectWorkspace({ path: analysis.workspacePath });
+      const refreshed = diffOnly
+        ? await transport.getAnalysis(scanned.workspacePath, { diffOnly: true })
+        : scanned;
       setAnalysis(refreshed);
       if (selectedFilePath) {
         const stillExists = refreshed.files.some((f) => f.path === selectedFilePath);
@@ -87,7 +122,7 @@ export function App({ transport }: AppProps) {
     } finally {
       setIsRefreshing(false);
     }
-  }, [analysis, selectedFilePath, transport]);
+  }, [analysis, diffOnly, selectedFilePath, transport]);
 
   const handleSelectFile = useCallback(
     async (filePath: string) => {
@@ -120,7 +155,10 @@ export function App({ transport }: AppProps) {
     <div className="flex h-screen flex-col overflow-hidden bg-[#0b0e14] text-slate-100">
       <WorkspaceBar
         analysis={analysis}
+        diffOnly={diffOnly}
+        isTogglingDiff={isTogglingDiff}
         isRefreshing={isRefreshing}
+        onToggleDiffOnly={(next) => void handleToggleDiffOnly(next)}
         onOpenPicker={() => setIsPickerOpen(true)}
         onRefresh={() => void handleRefreshWorkspace()}
         onLogoClick={handleBackToQueue}
@@ -175,6 +213,7 @@ export function App({ transport }: AppProps) {
               files={analysis.files}
               ecosystems={analysis.ecosystems}
               selectedFilePath={selectedFilePath}
+              diffOnly={diffOnly}
               onSelectFile={(filePath) => void handleSelectFile(filePath)}
             />
           </>

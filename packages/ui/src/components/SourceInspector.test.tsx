@@ -22,8 +22,8 @@ const SAMPLE_DETAIL: FileDetailResponse = {
     path: "ts-app/src/checkAge.ts",
     ecosystem: "node-ts",
     commits90d: 5,
-    inCurrentDiff: false,
-    changedLinesInDiff: [],
+    inCurrentDiff: true,
+    changedLinesInDiff: [2, 3],
     isCoverageStale: true,
     sourceMtimeMs: 1_766_740_000_000,
     reportMtimeMs: 1_766_730_000_000,
@@ -47,17 +47,64 @@ const SAMPLE_DETAIL: FileDetailResponse = {
         missedDescription: "1/2 paths executed (else branch missed)",
       },
     ],
-    symbols: [],
+    symbols: [
+      {
+        id: "sym-checkAge",
+        name: "checkAge",
+        kind: "function",
+        visibility: "public",
+        isExported: true,
+        isEndpoint: false,
+        startLine: 1,
+        endLine: 6,
+        parameters: ["age"],
+        cyclomaticComplexity: 2,
+        coveredLines: 3,
+        uncoveredLines: 1,
+        totalLines: 4,
+        coveredBranches: 1,
+        uncoveredBranches: 1,
+        totalBranches: 2,
+        survivingMutants: 0,
+        riskScore: 7.5,
+        riskBreakdown: {
+          gapFactor: 1.5,
+          complexityFactor: 1.58,
+          churnWeight: 2.53,
+          visibilityWeight: 1.25,
+          cyclomaticComplexity: 2,
+          uncoveredBranches: 1,
+          commits90d: 5,
+          inCurrentDiff: true,
+        },
+      },
+    ],
     linkedTestFiles: ["ts-app/src/checkAge.test.ts"],
     survivingMutants: [],
-    advisories: [],
-    riskScore: 0,
+    advisories: [
+      {
+        id: "adv-1",
+        filePath: "ts-app/src/checkAge.ts",
+        symbolId: "sym-checkAge",
+        symbolName: "checkAge",
+        category: "partial-branch",
+        severity: "medium",
+        title: "Partial branch on age check",
+        message: "Else arm missed",
+        remediationHint: "Add a test case for age < 18.",
+        startLine: 4,
+        endLine: 5,
+        linkedTestFiles: ["ts-app/src/checkAge.test.ts"],
+      },
+    ],
+    riskScore: 7.5,
+    topAdvisoryCategory: "partial-branch",
     excluded: false,
   },
 };
 
 describe("SourceInspector component", () => {
-  it("renders accessible gutter statuses, partial branch callout, stale banner, and linked tests", () => {
+  it("renders accessible gutter statuses, blue diff bar, stale banner, AdvisoryPanel, and symbol breakdown", () => {
     const onBack = vi.fn();
     const { container } = render(
       <SourceInspector detail={SAMPLE_DETAIL} isLoading={false} error={null} onBack={onBack} />,
@@ -77,16 +124,42 @@ describe("SourceInspector component", () => {
       container.querySelector('[data-line-number="5"]')?.getAttribute("data-coverage-status"),
     ).toBe("uncovered");
 
+    // Subtle blue diff indicator marks changedLinesInDiff
+    expect(container.querySelector('[data-line-number="2"]')?.getAttribute("data-in-diff")).toBe(
+      "true",
+    );
+    expect(container.querySelector('[data-line-number="3"]')?.getAttribute("data-in-diff")).toBe(
+      "true",
+    );
+    expect(
+      container.querySelector('[data-line-number="5"]')?.getAttribute("data-in-diff"),
+    ).toBeNull();
+
     // Partial branch callout pill appears inline and in the gap list
     expect(
       screen.getAllByText("1/2 paths executed (else branch missed)").length,
     ).toBeGreaterThanOrEqual(1);
 
-    // Linked test file appears in Inspector sidebar
+    // AdvisoryPanel mounted with linked test file and action bar slot
+    expect(screen.getByTestId("advisory-panel")).toBeTruthy();
+    expect(screen.getByTestId("advisory-action-bar")).toBeTruthy();
     expect(screen.getByText("ts-app/src/checkAge.test.ts")).toBeTruthy();
 
-    // Advisory placeholder slot is mounted for T14
-    expect(screen.getByTestId("advisory-panel-slot")).toBeTruthy();
+    // Clicking an advisory highlights its exact line range (lines 4–5)
+    fireEvent.click(screen.getByRole("button", { name: /Jump to L4–5: Partial branch/i }));
+    expect(
+      container.querySelector('[data-line-number="4"]')?.getAttribute("data-highlighted"),
+    ).toBe("true");
+    expect(
+      container.querySelector('[data-line-number="5"]')?.getAttribute("data-highlighted"),
+    ).toBe("true");
+
+    // Symbol Risk Breakdown popover works from the sidebar symbol list
+    const symTrigger = screen.getByRole("button", {
+      name: /Risk score 7\.5 for symbol checkAge/i,
+    });
+    fireEvent.focus(symTrigger);
+    expect(screen.getByTestId("risk-breakdown-popover").textContent).toContain("visibilityWeight");
   });
 
   it("supports j/k keyboard navigation between coverage gaps and Escape to return to queue", () => {
@@ -108,9 +181,9 @@ describe("SourceInspector component", () => {
 
     // Toggle sidebar off & back on
     fireEvent.click(screen.getByRole("button", { name: "Hide inspector sidebar" }));
-    expect(screen.queryByTestId("advisory-panel-slot")).toBeNull();
+    expect(screen.queryByTestId("advisory-panel")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Show inspector sidebar" }));
-    expect(screen.getByTestId("advisory-panel-slot")).toBeTruthy();
+    expect(screen.getByTestId("advisory-panel")).toBeTruthy();
 
     // Escape returns to queue
     fireEvent.keyDown(window, { key: "Escape" });
