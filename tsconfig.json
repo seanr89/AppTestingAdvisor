@@ -8,5 +8,5 @@
     "sourceMap": false
   },
   "include": ["vitest.config.ts"],
-  "references": []
+  "references": [{ "path": "./packages/shared" }]
 }

@@ -1,0 +1,128 @@
+import type {
+  DirectoryEntry,
+  DirectoryListing,
+  Ecosystem,
+  FileAnalysisRecord,
+  WorkspaceAnalysis,
+} from "./schema.js";
+
+export type { DirectoryEntry, DirectoryListing };
+
+export type ExportFormat = "markdown" | "json" | "agent-prompt";
+
+export type RunMode = "coverage" | "mutation";
+
+export type RunStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+
+export type SourceLanguage = "typescript" | "javascript" | "csharp" | "json" | "xml" | "text";
+
+export interface PathMapping {
+  from: string;
+  to: string;
+}
+
+export interface RecentWorkspace {
+  path: string;
+  name: string;
+  lastOpenedAt: string;
+  ecosystems: Ecosystem[];
+}
+
+export interface WorkspaceSelectRequest {
+  path: string;
+  diffOnly?: boolean;
+  baseBranch?: string;
+  reportPaths?: string[];
+  pathMappings?: PathMapping[];
+}
+
+export interface DirectoryListRequest {
+  path?: string;
+}
+
+export type DirectoryListResponse = DirectoryListing;
+
+export interface FileDetailResponse {
+  file: FileAnalysisRecord;
+  content: string;
+  language: SourceLanguage;
+}
+
+export interface RunStartRequest {
+  workspacePath: string;
+  ecosystem?: Ecosystem;
+  projectPath?: string;
+  filePath?: string;
+  mode?: RunMode;
+}
+
+export interface RunStartResponse {
+  runId: string;
+  command: string;
+  status: RunStatus;
+  startedAt: string;
+}
+
+export interface RunCancelResponse {
+  ok: boolean;
+  runId: string;
+}
+
+export interface RunLogEvent {
+  runId: string;
+  type: "stdout" | "stderr" | "status" | "complete" | "error";
+  timestamp: string;
+  line?: string;
+  status?: RunStatus;
+  exitCode?: number | null;
+  message?: string;
+}
+
+export interface MutationAuditRequest {
+  workspacePath: string;
+  filePath: string;
+  ecosystem: Ecosystem;
+  projectPath?: string;
+}
+
+export interface ExportRequest {
+  workspacePath: string;
+  format: ExportFormat;
+  filePath?: string;
+  symbolId?: string;
+  diffOnly?: boolean;
+}
+
+export interface ExportResponse {
+  format: ExportFormat;
+  content: string;
+  filename?: string;
+}
+
+export interface HealthResponse {
+  ok: boolean;
+  version: string;
+  workspacePath?: string;
+}
+
+/**
+ * Transport-decoupled client interface used by `@ata/ui`.
+ * Implemented over localhost HTTP/SSE today; replaceable by a Tauri v2 IPC bridge later.
+ */
+export interface TransportClient {
+  getHealth(): Promise<HealthResponse>;
+  listRecentWorkspaces(): Promise<RecentWorkspace[]>;
+  listDirectories(request?: DirectoryListRequest): Promise<DirectoryListResponse>;
+  selectWorkspace(request: WorkspaceSelectRequest): Promise<WorkspaceAnalysis>;
+  getAnalysis(workspacePath: string, options?: { diffOnly?: boolean }): Promise<WorkspaceAnalysis>;
+  getFileDetail(workspacePath: string, filePath: string): Promise<FileDetailResponse>;
+  startCoverageRun(request: RunStartRequest): Promise<RunStartResponse>;
+  startMutationAudit(request: MutationAuditRequest): Promise<RunStartResponse>;
+  cancelRun(runId: string): Promise<RunCancelResponse>;
+  subscribeRunLogs(
+    runId: string,
+    onEvent: (event: RunLogEvent) => void,
+    onError?: (error: Error) => void,
+  ): () => void;
+  exportArtifact(request: ExportRequest): Promise<ExportResponse>;
+}
