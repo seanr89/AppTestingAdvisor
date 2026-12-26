@@ -39,8 +39,32 @@ importers:
         specifier: workspace:*
         version: link:../shared
 
+  packages/cli:
+    dependencies:
+      '@ata/server':
+        specifier: workspace:*
+        version: link:../server
+      '@ata/shared':
+        specifier: workspace:*
+        version: link:../shared
+
   packages/core:
     dependencies:
+      '@ata/shared':
+        specifier: workspace:*
+        version: link:../shared
+
+  packages/server:
+    dependencies:
+      '@ata/adapter-dotnet':
+        specifier: workspace:*
+        version: link:../adapter-dotnet
+      '@ata/adapter-node-ts':
+        specifier: workspace:*
+        version: link:../adapter-node-ts
+      '@ata/core':
+        specifier: workspace:*
+        version: link:../core
       '@ata/shared':
         specifier: workspace:*
         version: link:../shared
