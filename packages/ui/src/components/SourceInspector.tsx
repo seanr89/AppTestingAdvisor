@@ -1,10 +1,12 @@
-import type { AdvisoryItem, FileDetailResponse } from "@ata/shared";
+import type { AdvisoryItem, FileDetailResponse, SurvivingMutant } from "@ata/shared";
 import {
   AlertTriangle,
   ArrowLeft,
+  Bug,
   Check,
   ChevronDown,
   ChevronUp,
+  ClipboardCopy,
   FileCode2,
   GitBranch,
   GitCommitHorizontal,
@@ -36,12 +38,30 @@ export interface SourceInspectorProps {
   isLoading: boolean;
   error: string | null;
   onBack: () => void;
-  /** Optional action bar override for the Advisory Panel (ready for T15/T17). */
+  /** File-level Markdown checklist export callback (T15). */
+  onExportChecklist?: () => void;
+  isExportingChecklist?: boolean;
+  /** File-level or symbol-level coding agent prompt copy callback (T15). */
+  onCopyAgentPrompt?: (symbolId?: string) => void;
+  isCopyingPrompt?: boolean;
+  copiedPromptSymbolId?: string | null;
+  /** Optional action bar override for the Advisory Panel. */
   advisoryHeaderActions?: ReactNode;
+}
+
+function formatMutantInlineLabel(mutant: SurvivingMutant): string {
+  if (mutant.original && mutant.replacement) {
+    return `${mutant.original} -> ${mutant.replacement}`;
+  }
+  if (mutant.description && mutant.description.trim().length > 0) {
+    return `${mutant.mutatorName}: ${mutant.description.trim()}`;
+  }
+  return `Mutant survived: ${mutant.mutatorName}`;
 }
 
 function getLineRowClasses(
   status: LineCoverageStatus,
+  hasSurvivingMutant: boolean,
   isHighlighted: boolean,
   isRangeStart: boolean,
   isRangeEnd: boolean,
@@ -50,6 +70,11 @@ function getLineRowClasses(
     ? `${isRangeStart ? "border-t border-t-sky-400/50" : ""} ${isRangeEnd ? "border-b border-b-sky-400/50" : ""}`
     : "";
   const highlight = isHighlighted ? `bg-sky-500/[0.12] ${rangeEdges}` : "";
+  if (hasSurvivingMutant && status !== "uncovered") {
+    return `border-l-[3px] border-l-fuchsia-400 ${
+      isHighlighted ? `bg-fuchsia-500/[0.16] ${rangeEdges}` : "bg-fuchsia-500/[0.08]"
+    }`;
+  }
   switch (status) {
     case "uncovered":
       return `border-l-[3px] border-l-rose-500 ${isHighlighted ? `bg-rose-500/[0.14] ${rangeEdges}` : "bg-rose-500/[0.08]"}`;
@@ -67,20 +92,25 @@ function getGutterAriaLabel(
   status: LineCoverageStatus,
   hitCount: number | null,
   inCurrentDiff: boolean,
+  survivingMutants: readonly SurvivingMutant[],
   partialSummary?: string,
 ): string {
   const hitsSuffix = hitCount !== null ? `, ${hitCount} hits` : "";
   const diffSuffix = inCurrentDiff ? ", modified in current diff" : "";
+  const mutantSuffix =
+    survivingMutants.length > 0
+      ? `, ${survivingMutants.length} surviving ${survivingMutants.length === 1 ? "mutant" : "mutants"} (${survivingMutants.map(formatMutantInlineLabel).join("; ")})`
+      : "";
   if (status === "partial-branch") {
-    return `Line ${lineNumber}: partial branch${partialSummary ? ` — ${partialSummary}` : ""}${hitsSuffix}${diffSuffix}`;
+    return `Line ${lineNumber}: partial branch${partialSummary ? ` — ${partialSummary}` : ""}${hitsSuffix}${diffSuffix}${mutantSuffix}`;
   }
   if (status === "uncovered") {
-    return `Line ${lineNumber}: uncovered${hitsSuffix}${diffSuffix}`;
+    return `Line ${lineNumber}: uncovered${hitsSuffix}${diffSuffix}${mutantSuffix}`;
   }
   if (status === "covered") {
-    return `Line ${lineNumber}: covered${hitsSuffix}${diffSuffix}`;
+    return `Line ${lineNumber}: covered${hitsSuffix}${diffSuffix}${mutantSuffix}`;
   }
-  return `Line ${lineNumber}: non-executable${diffSuffix}`;
+  return `Line ${lineNumber}: non-executable${diffSuffix}${mutantSuffix}`;
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -96,6 +126,11 @@ export function SourceInspector({
   isLoading,
   error,
   onBack,
+  onExportChecklist,
+  isExportingChecklist = false,
+  onCopyAgentPrompt,
+  isCopyingPrompt = false,
+  copiedPromptSymbolId = null,
   advisoryHeaderActions,
 }: SourceInspectorProps) {
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -259,6 +294,10 @@ export function SourceInspector({
     (b) => b.isPartial || (b.coveredArms > 0 && b.coveredArms < b.totalArms),
   ).length;
   const hasDiffLines = file.changedLinesInDiff.length > 0;
+  const survivingMutantCount = file.survivingMutants.filter(
+    (m) => m.status === "Survived" || m.status === "NoCoverage",
+  ).length;
+  const hasSurvivingMutants = survivingMutantCount > 0;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-[#1f2837] bg-[#0d1118]">
@@ -389,6 +428,14 @@ export function SourceInspector({
               Git diff line
             </span>
           ) : null}
+          {hasSurvivingMutants ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-sm border border-fuchsia-400/50 bg-fuchsia-500/15 text-fuchsia-300">
+                <Bug className="h-2.5 w-2.5" aria-hidden="true" />
+              </span>
+              Surviving mutant ({survivingMutantCount})
+            </span>
+          ) : null}
         </div>
         <span className="hidden font-mono text-[10px] text-slate-500 sm:inline">
           Shortcuts: <kbd className="rounded border border-slate-700 px-1 py-0.25">j</kbd> next gap
@@ -443,6 +490,9 @@ export function SourceInspector({
                   lineNumber >= flashedRange.startLine &&
                   lineNumber <= flashedRange.endLine;
 
+                const hasLineMutants = info.survivingMutants.length > 0;
+                const firstMutant = info.survivingMutants[0];
+
                 return (
                   <tr
                     key={lineNumber}
@@ -456,15 +506,17 @@ export function SourceInspector({
                     data-line-number={lineNumber}
                     data-coverage-status={info.status}
                     data-in-diff={info.inCurrentDiff ? "true" : undefined}
+                    data-surviving-mutant={hasLineMutants ? "true" : undefined}
                     data-highlighted={isHighlighted ? "true" : undefined}
                     aria-label={getGutterAriaLabel(
                       lineNumber,
                       info.status,
                       info.hitCount,
                       info.inCurrentDiff,
+                      info.survivingMutants,
                       firstPartial?.missedSummary,
                     )}
-                    className={`${getLineRowClasses(info.status, isHighlighted, isRangeStart, isRangeEnd)} ${
+                    className={`${getLineRowClasses(info.status, hasLineMutants, isHighlighted, isRangeStart, isRangeEnd)} ${
                       isFlashed ? "code-line-flash" : ""
                     }`}
                   >
@@ -481,7 +533,15 @@ export function SourceInspector({
 
                     {/* Accessible Shape/Icon Coverage Gutter */}
                     <td className="w-7 select-none px-1.5 text-center align-top">
-                      {info.status === "partial-branch" ? (
+                      {hasLineMutants && firstMutant ? (
+                        <span
+                          data-testid={`mutant-gutter-line-${lineNumber}`}
+                          title={`Surviving mutant: ${formatMutantInlineLabel(firstMutant)}`}
+                          className="mt-1 inline-flex h-4 w-4 items-center justify-center rounded-sm border border-fuchsia-400/55 bg-fuchsia-500/20 text-fuchsia-200"
+                        >
+                          <Bug className="h-3 w-3" aria-hidden="true" />
+                        </span>
+                      ) : info.status === "partial-branch" ? (
                         <span
                           title={firstPartial?.missedSummary ?? "Partial branch"}
                           className="mt-1 inline-flex h-4 w-4 items-center justify-center rounded-sm bg-amber-500/20 text-amber-300"
@@ -547,9 +607,14 @@ export function SourceInspector({
                       {info.survivingMutants.map((mutant) => (
                         <span
                           key={mutant.id}
-                          className="ml-3 inline-flex items-center gap-1 rounded-full border border-rose-400/40 bg-rose-500/15 px-2 py-0.5 align-middle font-sans text-[10.5px] font-medium text-rose-200 whitespace-nowrap"
+                          data-testid="mutant-inline-callout"
+                          title={`${mutant.mutatorName} (${mutant.status})${mutant.description ? ` — ${mutant.description}` : ""}`}
+                          className="ml-3 inline-flex items-center gap-1 rounded-full border border-fuchsia-400/45 bg-fuchsia-500/15 px-2 py-0.5 align-middle font-sans text-[10.5px] font-medium text-fuchsia-200 whitespace-nowrap"
                         >
-                          Mutant survived: {mutant.mutatorName}
+                          <Bug className="h-2.5 w-2.5 text-fuchsia-300" aria-hidden="true" />
+                          <span className="font-mono text-[10px]">
+                            {formatMutantInlineLabel(mutant)}
+                          </span>
                         </span>
                       ))}
                     </td>
@@ -623,11 +688,16 @@ export function SourceInspector({
               </dl>
             </section>
 
-            {/* Grouped Advisory Panel (T14) with Action Bar Slot & Copyable Linked Tests */}
+            {/* Grouped Advisory Panel (T14/T15) with Action Bar & Copyable Linked Tests */}
             <AdvisoryPanel
               file={file}
               activeRange={activeAdvisoryRange}
               onSelectAdvisory={handleSelectAdvisory}
+              onExportChecklist={onExportChecklist}
+              isExportingChecklist={isExportingChecklist}
+              onCopyAgentPrompt={onCopyAgentPrompt}
+              isCopyingPrompt={isCopyingPrompt}
+              isPromptCopied={copiedPromptSymbolId === "__file__"}
               headerActions={advisoryHeaderActions}
             />
 
@@ -674,13 +744,39 @@ export function SourceInspector({
                           ) : null}
                         </div>
                       </button>
-                      <RiskBreakdownPopover
-                        score={sym.riskScore}
-                        breakdown={sym.riskBreakdown}
-                        subjectLabel={sym.name}
-                        subjectHint={`${sym.visibility} ${sym.kind} · ${formatLineRange(sym.startLine, sym.endLine)}`}
-                        ariaLabel={`Risk score ${sym.riskScore.toFixed(1)} for symbol ${sym.name}. View factor breakdown.`}
-                      />
+                      <div className="flex shrink-0 items-center gap-1">
+                        {onCopyAgentPrompt ? (
+                          <button
+                            type="button"
+                            onClick={() => onCopyAgentPrompt(sym.id)}
+                            disabled={isCopyingPrompt}
+                            aria-label={`Copy agent prompt for ${sym.name}`}
+                            title={
+                              copiedPromptSymbolId === sym.id
+                                ? "Copied!"
+                                : `Copy targeted agent prompt for ${sym.name}`
+                            }
+                            className={`inline-flex h-6 w-6 items-center justify-center rounded border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-50 ${
+                              copiedPromptSymbolId === sym.id
+                                ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-300"
+                                : "border-[#232e40] bg-[#141a25] text-slate-400 hover:border-sky-400/50 hover:text-sky-200"
+                            }`}
+                          >
+                            {copiedPromptSymbolId === sym.id ? (
+                              <Check className="h-3 w-3" aria-hidden="true" />
+                            ) : (
+                              <ClipboardCopy className="h-3 w-3" aria-hidden="true" />
+                            )}
+                          </button>
+                        ) : null}
+                        <RiskBreakdownPopover
+                          score={sym.riskScore}
+                          breakdown={sym.riskBreakdown}
+                          subjectLabel={sym.name}
+                          subjectHint={`${sym.visibility} ${sym.kind} · ${formatLineRange(sym.startLine, sym.endLine)}`}
+                          ariaLabel={`Risk score ${sym.riskScore.toFixed(1)} for symbol ${sym.name}. View factor breakdown.`}
+                        />
+                      </div>
                     </li>
                   ))}
                 </ul>

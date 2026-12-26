@@ -205,15 +205,21 @@ export class HttpTransportClient implements TransportClient {
   }
 
   startCoverageRun(request: RunStartRequest): Promise<RunStartResponse> {
-    return this.request<RunStartResponse>("POST", "/api/runs/coverage", {
-      body: request,
+    return this.request<RunStartResponse>("POST", "/api/runs", {
+      body: {
+        ...request,
+        mode: request.mode ?? "coverage",
+      },
       mutating: true,
     });
   }
 
   startMutationAudit(request: MutationAuditRequest): Promise<RunStartResponse> {
-    return this.request<RunStartResponse>("POST", "/api/runs/mutation", {
-      body: request,
+    return this.request<RunStartResponse>("POST", "/api/runs", {
+      body: {
+        ...request,
+        mode: "mutation",
+      },
       mutating: true,
     });
   }
@@ -239,27 +245,50 @@ export class HttpTransportClient implements TransportClient {
     }
 
     const token = this.getToken();
-    const url = this.buildUrl(`/api/runs/${encodeURIComponent(runId)}/logs`, {
+    const url = this.buildUrl(`/api/runs/${encodeURIComponent(runId)}/stream`, {
       token: token ?? undefined,
     });
     const source = new this.EventSourceCtor(url, { withCredentials: true });
+    let closedByClient = false;
+    let receivedTerminal = false;
+
+    const closeSource = (): void => {
+      if (closedByClient) {
+        return;
+      }
+      closedByClient = true;
+      source.close();
+    };
 
     source.onmessage = (messageEvent: MessageEvent<string>) => {
       try {
         const parsed = JSON.parse(messageEvent.data) as RunLogEvent;
+        const isTerminal =
+          parsed.type === "complete" ||
+          (parsed.type === "error" &&
+            (parsed.status === "failed" ||
+              parsed.status === "cancelled" ||
+              parsed.status === "completed"));
+        if (isTerminal) {
+          receivedTerminal = true;
+        }
         onEvent(parsed);
+        if (isTerminal) {
+          closeSource();
+        }
       } catch (err) {
         onError?.(err instanceof Error ? err : new Error("Failed to parse run log event."));
       }
     };
 
     source.onerror = () => {
+      if (closedByClient || receivedTerminal) {
+        return;
+      }
       onError?.(new Error(`Lost connection to run log stream for ${runId}.`));
     };
 
-    return () => {
-      source.close();
-    };
+    return closeSource;
   }
 
   exportArtifact(request: ExportRequest): Promise<ExportResponse> {

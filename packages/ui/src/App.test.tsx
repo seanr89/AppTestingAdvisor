@@ -1,11 +1,17 @@
 // @vitest-environment jsdom
-import type { TransportClient, WorkspaceAnalysis } from "@ata/shared";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type {
+  FileDetailResponse,
+  RunLogEvent,
+  TransportClient,
+  WorkspaceAnalysis,
+} from "@ata/shared";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
 });
 
 function makeAnalysis(files: WorkspaceAnalysis["files"], diffFileCount: number): WorkspaceAnalysis {
@@ -82,7 +88,7 @@ const OTHER_FILE = {
   riskScore: 11.4,
 };
 
-function makeTransport(getAnalysisImpl: TransportClient["getAnalysis"]): TransportClient {
+function makeTransport(overrides: Partial<TransportClient> = {}): TransportClient {
   return {
     getHealth: vi.fn().mockResolvedValue({ ok: true, version: "0.1.0" }),
     listRecentWorkspaces: vi.fn().mockResolvedValue([]),
@@ -90,13 +96,14 @@ function makeTransport(getAnalysisImpl: TransportClient["getAnalysis"]): Transpo
       .fn()
       .mockResolvedValue({ currentPath: "/repo", parentPath: "/", entries: [] }),
     selectWorkspace: vi.fn().mockResolvedValue(makeAnalysis([DIFF_FILE, OTHER_FILE], 1)),
-    getAnalysis: getAnalysisImpl,
+    getAnalysis: vi.fn().mockResolvedValue(makeAnalysis([DIFF_FILE, OTHER_FILE], 1)),
     getFileDetail: vi.fn(),
     startCoverageRun: vi.fn(),
     startMutationAudit: vi.fn(),
     cancelRun: vi.fn(),
     subscribeRunLogs: vi.fn().mockReturnValue(() => {}),
     exportArtifact: vi.fn(),
+    ...overrides,
   };
 }
 
@@ -111,7 +118,7 @@ describe("App Git Diff Only toggle", () => {
         Promise.resolve(options?.diffOnly ? diffAnalysis : allAnalysis),
       );
 
-    render(<App transport={makeTransport(getAnalysis)} />);
+    render(<App transport={makeTransport({ getAnalysis })} />);
 
     // Wait for initial load
     await waitFor(() => {
@@ -137,6 +144,284 @@ describe("App Git Diff Only toggle", () => {
     await waitFor(() => {
       expect(getAnalysis).toHaveBeenCalledWith("/repo", { diffOnly: false });
       expect(screen.getByText("DiscountCalculator.cs")).toBeTruthy();
+    });
+  });
+});
+
+describe("App Export Checklist & Copy Agent Prompt (T15)", () => {
+  it("exports workspace markdown checklist and shows clipboard fallback modal when clipboard API is unavailable", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: undefined,
+      configurable: true,
+    });
+
+    const exportArtifact = vi.fn<TransportClient["exportArtifact"]>().mockResolvedValue({
+      format: "markdown",
+      filename: "ata-review-checklist.md",
+      content: "- [ ] Add catch test for payment-client.ts",
+    });
+
+    render(<App transport={makeTransport({ exportArtifact })} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("payment-client.ts")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Export Checklist" }));
+
+    await waitFor(() => {
+      expect(exportArtifact).toHaveBeenCalledWith({
+        workspacePath: "/repo",
+        format: "markdown",
+        diffOnly: false,
+      });
+      expect(screen.getByTestId("export-preview-modal").textContent).toContain(
+        "ata-review-checklist.md",
+      );
+      expect(screen.getByTestId("app-toast").textContent).toContain("preview modal");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Close export preview" }));
+    expect(screen.queryByTestId("export-preview-modal")).toBeNull();
+  });
+
+  it("copies targeted file agent prompt with Copied! confirmation and exports file-level checklist", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const fileDetail: FileDetailResponse = {
+      file: DIFF_FILE,
+      language: "typescript",
+      content: "export function pay() { return true; }",
+    };
+
+    const exportArtifact = vi
+      .fn<TransportClient["exportArtifact"]>()
+      .mockImplementation((request) =>
+        Promise.resolve({
+          format: request.format,
+          filename:
+            request.format === "agent-prompt"
+              ? "payment-client.ts-agent-prompt.md"
+              : "payment-client.ts-checklist.md",
+          content:
+            request.format === "agent-prompt"
+              ? "# Add Vitest unit test for pay()"
+              : "- [ ] Test pay()",
+        }),
+      );
+
+    render(
+      <App
+        transport={makeTransport({
+          getFileDetail: vi.fn().mockResolvedValue(fileDetail),
+          exportArtifact,
+        })}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("payment-client.ts")).toBeTruthy();
+    });
+
+    // Open SourceInspector for payment-client.ts
+    fireEvent.click(screen.getByText("payment-client.ts"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("advisory-panel")).toBeTruthy();
+    });
+
+    // Copy targeted agent prompt
+    fireEvent.click(screen.getByRole("button", { name: "Copy Agent Prompt" }));
+
+    await waitFor(() => {
+      expect(exportArtifact).toHaveBeenCalledWith({
+        workspacePath: "/repo",
+        format: "agent-prompt",
+        filePath: "ts-app/src/payment-client.ts",
+      });
+      expect(writeText).toHaveBeenCalledWith("# Add Vitest unit test for pay()");
+      expect(screen.getByRole("button", { name: "Copied!" })).toBeTruthy();
+    });
+
+    // File-level Export Checklist from AdvisoryPanel action bar
+    const actionBar = screen.getByTestId("advisory-action-bar");
+    const fileExportBtn = Array.from(actionBar.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Export Checklist"),
+    );
+    expect(fileExportBtn).toBeTruthy();
+    if (fileExportBtn) {
+      fireEvent.click(fileExportBtn);
+    }
+
+    await waitFor(() => {
+      expect(exportArtifact).toHaveBeenCalledWith({
+        workspacePath: "/repo",
+        format: "markdown",
+        filePath: "ts-app/src/payment-client.ts",
+        diffOnly: false,
+      });
+    });
+  });
+});
+
+describe("App Run Coverage Now & Live SSE Runner Drawer (T16)", () => {
+  it("streams live stdout/stderr logs and auto-refreshes workspace analysis on completion to clear stale badge", async () => {
+    const staleAnalysis = makeAnalysis([DIFF_FILE, OTHER_FILE], 1);
+    const freshAnalysis = makeAnalysis([{ ...DIFF_FILE, isCoverageStale: false }, OTHER_FILE], 1);
+    freshAnalysis.reports = freshAnalysis.reports.map((r) => ({ ...r, isStale: false }));
+    freshAnalysis.summary = { ...freshAnalysis.summary, staleFileCount: 0 };
+
+    let emitEvent: ((event: RunLogEvent) => void) | null = null;
+    const unsubscribe = vi.fn();
+
+    const getAnalysis = vi
+      .fn<TransportClient["getAnalysis"]>()
+      .mockResolvedValueOnce(staleAnalysis)
+      .mockResolvedValueOnce(freshAnalysis);
+
+    const startCoverageRun = vi.fn<TransportClient["startCoverageRun"]>().mockResolvedValue({
+      runId: "run-101",
+      command: "pnpm test --coverage",
+      status: "running",
+      startedAt: "2026-12-26T10:30:00.000Z",
+    });
+
+    const subscribeRunLogs = vi
+      .fn<TransportClient["subscribeRunLogs"]>()
+      .mockImplementation((_runId, onEvent) => {
+        emitEvent = onEvent;
+        return unsubscribe;
+      });
+
+    render(
+      <App
+        transport={makeTransport({
+          getAnalysis,
+          startCoverageRun,
+          subscribeRunLogs,
+        })}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workspace-stale-badge").textContent).toContain("1 Stale File");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Run Coverage Now" }));
+
+    await waitFor(() => {
+      expect(startCoverageRun).toHaveBeenCalledWith({
+        workspacePath: "/repo",
+        mode: "coverage",
+      });
+      expect(subscribeRunLogs).toHaveBeenCalledWith(
+        "run-101",
+        expect.any(Function),
+        expect.any(Function),
+      );
+      expect(screen.getByTestId("runner-drawer")).toBeTruthy();
+      expect(screen.getByTestId("runner-status-badge").textContent).toContain("running");
+    });
+
+    act(() => {
+      emitEvent?.({
+        runId: "run-101",
+        type: "stdout",
+        timestamp: "2026-12-26T10:30:01.000Z",
+        line: "Executing Vitest suite...",
+      });
+      emitEvent?.({
+        runId: "run-101",
+        type: "stderr",
+        timestamp: "2026-12-26T10:30:02.000Z",
+        line: "stderr diagnostic note",
+      });
+    });
+
+    const logBox = screen.getByTestId("runner-log-output");
+    expect(logBox.textContent).toContain("Executing Vitest suite...");
+    expect(logBox.textContent).toContain("stderr diagnostic note");
+
+    // Emit completion -> triggers automatic workspace refresh & clears stale badge
+    act(() => {
+      emitEvent?.({
+        runId: "run-101",
+        type: "complete",
+        timestamp: "2026-12-26T10:30:04.000Z",
+        status: "completed",
+        exitCode: 0,
+        message: "Process exited with code 0.",
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("runner-status-badge").textContent).toContain("completed");
+      expect(getAnalysis).toHaveBeenCalledTimes(2);
+      expect(screen.queryByTestId("workspace-stale-badge")).toBeNull();
+      expect(screen.getByText("Reports Fresh")).toBeTruthy();
+      expect(screen.getByTestId("app-toast").textContent).toContain("analysis refreshed");
+      expect(unsubscribe).toHaveBeenCalled();
+    });
+  });
+
+  it("cancels an active coverage run via transport.cancelRun and updates drawer status", async () => {
+    let emitEvent: ((event: RunLogEvent) => void) | null = null;
+    const cancelRun = vi.fn<TransportClient["cancelRun"]>().mockResolvedValue({
+      ok: true,
+      runId: "run-202",
+    });
+
+    render(
+      <App
+        transport={makeTransport({
+          startCoverageRun: vi.fn().mockResolvedValue({
+            runId: "run-202",
+            command: "dotnet test --collect",
+            status: "running",
+            startedAt: "2026-12-26T10:35:00.000Z",
+          }),
+          cancelRun,
+          subscribeRunLogs: vi.fn().mockImplementation((_runId, onEvent) => {
+            emitEvent = onEvent;
+            return () => {};
+          }),
+        })}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Run Coverage Now" })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Run Coverage Now" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Cancel Run" })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel Run" }));
+
+    await waitFor(() => {
+      expect(cancelRun).toHaveBeenCalledWith("run-202");
+    });
+
+    act(() => {
+      emitEvent?.({
+        runId: "run-202",
+        type: "complete",
+        timestamp: "2026-12-26T10:35:03.000Z",
+        status: "cancelled",
+        message: "Run cancelled.",
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("runner-status-badge").textContent).toContain("cancelled");
+      expect(screen.queryByRole("button", { name: "Cancel Run" })).toBeNull();
     });
   });
 });

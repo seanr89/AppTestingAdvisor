@@ -1,11 +1,13 @@
 import type { AdvisoryItem, FileAnalysisRecord } from "@ata/shared";
 import {
+  Bug,
   Check,
   CheckCircle2,
   ClipboardCopy,
   Copy,
   Download,
   FlaskConical,
+  Loader2,
   ShieldAlert,
   Sparkles,
   Zap,
@@ -17,14 +19,38 @@ export interface AdvisoryPanelProps {
   file: FileAnalysisRecord;
   activeRange?: { startLine: number; endLine: number } | null;
   onSelectAdvisory: (advisory: AdvisoryItem) => void;
+  /** File-level Markdown checklist export callback (T15). */
+  onExportChecklist?: () => void;
+  isExportingChecklist?: boolean;
+  /** File-level (or symbol-level) coding agent prompt copy callback (T15). */
+  onCopyAgentPrompt?: (symbolId?: string) => void;
+  isCopyingPrompt?: boolean;
+  isPromptCopied?: boolean;
+  /** Single-file mutation audit callback (T17). */
+  onRunMutationAudit?: () => void;
   /**
-   * Action bar slot rendered at the top of the Advisory Panel.
-   * Ready for T15 (Export Checklist / Copy Agent Prompt) and T17 (Run Mutation Audit).
+   * Optional full action bar override rendered at the top of the Advisory Panel.
    */
   headerActions?: ReactNode;
 }
 
-function DefaultActionBarSlot() {
+interface ActionBarProps {
+  onExportChecklist?: () => void;
+  isExportingChecklist?: boolean;
+  onCopyAgentPrompt?: (symbolId?: string) => void;
+  isCopyingPrompt?: boolean;
+  isPromptCopied?: boolean;
+  onRunMutationAudit?: () => void;
+}
+
+function DefaultActionBarSlot({
+  onExportChecklist,
+  isExportingChecklist = false,
+  onCopyAgentPrompt,
+  isCopyingPrompt = false,
+  isPromptCopied = false,
+  onRunMutationAudit,
+}: ActionBarProps) {
   return (
     <div
       data-testid="advisory-action-bar"
@@ -32,27 +58,66 @@ function DefaultActionBarSlot() {
     >
       <button
         type="button"
-        disabled
-        title="Export Review Checklist (Markdown) — available in T15"
-        className="inline-flex items-center gap-1 rounded border border-[#232e40] bg-[#141a25] px-2 py-1 text-[10.5px] font-medium text-slate-400 opacity-65 disabled:cursor-not-allowed"
+        onClick={onExportChecklist}
+        disabled={!onExportChecklist || isExportingChecklist}
+        title={
+          onExportChecklist
+            ? "Export Markdown review checklist for this file"
+            : "Export Review Checklist (Markdown) — available in T15"
+        }
+        className={`inline-flex items-center gap-1 rounded border border-[#232e40] bg-[#141a25] px-2 py-1 text-[10.5px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+          onExportChecklist
+            ? "text-slate-200 hover:border-slate-500 hover:bg-[#1b2231] disabled:cursor-not-allowed disabled:opacity-60"
+            : "text-slate-400 opacity-65 disabled:cursor-not-allowed"
+        }`}
       >
-        <Download className="h-3 w-3" aria-hidden="true" />
+        {isExportingChecklist ? (
+          <Loader2 className="h-3 w-3 animate-spin text-sky-400" aria-hidden="true" />
+        ) : (
+          <Download className="h-3 w-3" aria-hidden="true" />
+        )}
         Export Checklist
       </button>
       <button
         type="button"
-        disabled
-        title="Copy Targeted Coding Agent Prompt — available in T15"
-        className="inline-flex items-center gap-1 rounded border border-[#232e40] bg-[#141a25] px-2 py-1 text-[10.5px] font-medium text-slate-400 opacity-65 disabled:cursor-not-allowed"
+        onClick={onCopyAgentPrompt ? () => onCopyAgentPrompt() : undefined}
+        disabled={!onCopyAgentPrompt || isCopyingPrompt}
+        title={
+          onCopyAgentPrompt
+            ? "Copy targeted coding-agent prompt for this file"
+            : "Copy Targeted Coding Agent Prompt — available in T15"
+        }
+        className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[10.5px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+          isPromptCopied
+            ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-200"
+            : onCopyAgentPrompt
+              ? "border-sky-500/40 bg-sky-500/12 text-sky-100 hover:border-sky-400/65 hover:bg-sky-500/20 disabled:cursor-not-allowed disabled:opacity-60"
+              : "border-[#232e40] bg-[#141a25] text-slate-400 opacity-65 disabled:cursor-not-allowed"
+        }`}
       >
-        <ClipboardCopy className="h-3 w-3" aria-hidden="true" />
-        Copy Agent Prompt
+        {isCopyingPrompt ? (
+          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+        ) : isPromptCopied ? (
+          <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+        ) : (
+          <ClipboardCopy className="h-3 w-3" aria-hidden="true" />
+        )}
+        {isPromptCopied ? "Copied!" : "Copy Agent Prompt"}
       </button>
       <button
         type="button"
-        disabled
-        title="Run single-file Stryker mutation audit — available in T17"
-        className="inline-flex items-center gap-1 rounded border border-[#232e40] bg-[#141a25] px-2 py-1 text-[10.5px] font-medium text-slate-400 opacity-65 disabled:cursor-not-allowed"
+        onClick={onRunMutationAudit}
+        disabled={!onRunMutationAudit}
+        title={
+          onRunMutationAudit
+            ? "Run single-file mutation audit"
+            : "Run single-file Stryker mutation audit — available in T17"
+        }
+        className={`inline-flex items-center gap-1 rounded border border-[#232e40] bg-[#141a25] px-2 py-1 text-[10.5px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+          onRunMutationAudit
+            ? "text-slate-200 hover:border-slate-500 hover:bg-[#1b2231]"
+            : "text-slate-400 opacity-65 disabled:cursor-not-allowed"
+        }`}
       >
         <Zap className="h-3 w-3" aria-hidden="true" />
         Run Mutation Audit
@@ -65,6 +130,12 @@ export function AdvisoryPanel({
   file,
   activeRange = null,
   onSelectAdvisory,
+  onExportChecklist,
+  isExportingChecklist = false,
+  onCopyAgentPrompt,
+  isCopyingPrompt = false,
+  isPromptCopied = false,
+  onRunMutationAudit,
   headerActions,
 }: AdvisoryPanelProps) {
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
@@ -130,7 +201,14 @@ export function AdvisoryPanel({
           {headerActions}
         </div>
       ) : (
-        <DefaultActionBarSlot />
+        <DefaultActionBarSlot
+          onExportChecklist={onExportChecklist}
+          isExportingChecklist={isExportingChecklist}
+          onCopyAgentPrompt={onCopyAgentPrompt}
+          isCopyingPrompt={isCopyingPrompt}
+          isPromptCopied={isPromptCopied}
+          onRunMutationAudit={onRunMutationAudit}
+        />
       )}
 
       {/* Linked Test Files with Copyable Relative Paths */}
@@ -220,10 +298,14 @@ export function AdvisoryPanel({
                   <span
                     className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${group.meta.pillClass}`}
                   >
-                    <span
-                      aria-hidden="true"
-                      className={`h-1.5 w-1.5 rounded-full ${group.meta.dotClass}`}
-                    />
+                    {group.meta.category === "surviving-mutant" ? (
+                      <Bug className="h-3 w-3 text-rose-300" aria-hidden="true" />
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        className={`h-1.5 w-1.5 rounded-full ${group.meta.dotClass}`}
+                      />
+                    )}
                     {group.meta.label}
                   </span>
                   <span className="font-mono text-[10px] text-slate-500">{group.items.length}</span>

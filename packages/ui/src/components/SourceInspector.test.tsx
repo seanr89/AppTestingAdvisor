@@ -189,4 +189,78 @@ describe("SourceInspector component", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onBack).toHaveBeenCalledTimes(1);
   });
+
+  it("renders surviving-mutant gutter marker, original -> replacement inline callout, and per-symbol prompt copy button", () => {
+    const onCopyAgentPrompt = vi.fn();
+    const detailWithMutant: FileDetailResponse = {
+      ...SAMPLE_DETAIL,
+      file: {
+        ...SAMPLE_DETAIL.file,
+        survivingMutants: [
+          {
+            id: "mut-1",
+            mutatorName: "EqualityOperator",
+            status: "Survived",
+            original: "age >= 18",
+            replacement: "age > 18",
+            description: "Boundary mutation survived",
+            startLine: 2,
+            endLine: 2,
+            symbolId: "sym-checkAge",
+            symbolName: "checkAge",
+          },
+        ],
+        advisories: [
+          ...SAMPLE_DETAIL.file.advisories,
+          {
+            id: "adv-mut-1",
+            filePath: "ts-app/src/checkAge.ts",
+            symbolId: "sym-checkAge",
+            symbolName: "checkAge",
+            category: "surviving-mutant",
+            severity: "high",
+            title: "Surviving mutant on age threshold",
+            message: "age >= 18 mutated to age > 18 passed all tests",
+            remediationHint: "Add a test asserting checkAge(18) returns true.",
+            startLine: 2,
+            endLine: 2,
+            linkedTestFiles: ["ts-app/src/checkAge.test.ts"],
+          },
+        ],
+      },
+    };
+
+    const { container } = render(
+      <SourceInspector
+        detail={detailWithMutant}
+        isLoading={false}
+        error={null}
+        onBack={vi.fn()}
+        onCopyAgentPrompt={onCopyAgentPrompt}
+      />,
+    );
+
+    // Gutter marker & row attribute on line 2
+    const row2 = container.querySelector('[data-line-number="2"]');
+    expect(row2?.getAttribute("data-surviving-mutant")).toBe("true");
+    expect(screen.getByTestId("mutant-gutter-line-2")).toBeTruthy();
+
+    // Inline callout shows original -> replacement
+    const callout = screen.getByTestId("mutant-inline-callout");
+    expect(callout.textContent).toContain("age >= 18 -> age > 18");
+
+    // Legend shows surviving mutant count
+    expect(screen.getByText("Surviving mutant (1)")).toBeTruthy();
+
+    // Surviving mutant advisory appears first in AdvisoryPanel and jumps to line 2
+    expect(screen.getByTestId("advisory-group-surviving-mutant")).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: /Jump to L2: Surviving mutant on age threshold/i }),
+    );
+    expect(row2?.getAttribute("data-highlighted")).toBe("true");
+
+    // Per-symbol copy prompt action passes symbolId
+    fireEvent.click(screen.getByRole("button", { name: "Copy agent prompt for checkAge" }));
+    expect(onCopyAgentPrompt).toHaveBeenCalledWith("sym-checkAge");
+  });
 });
