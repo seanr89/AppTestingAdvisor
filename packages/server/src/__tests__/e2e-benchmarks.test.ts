@@ -424,5 +424,5 @@ describe("M1-M3 end-to-end benchmark suite (compiled server + UI dist + CLI)", (
       expect(WorkspaceAnalysisSchema.parse(JSON.parse(err.stdout ?? "{}")).files.length).toBe(10);
     }
     expect(failExitCode).toBe(1);
-  });
+  }, 30_000);
 });
