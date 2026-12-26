@@ -5,17 +5,27 @@ import {
   type DotNetCoverageReport,
   parseAndAggregateDotNetReports,
   type RawDotNetReportInput,
+  type ReconciledDotNetFile,
+  type RoslynBridgeOptions,
+  reconcileDotNetFiles,
   toBranchSpans,
+  tryAnalyzeCSharpFiles,
 } from "@ata/adapter-dotnet";
 import {
+  analyzeTypeScriptFiles,
   calculateCoveragePct,
   type ParsedCoverageReport,
+  type ParsedFileCoverage,
   parseIstanbulJson,
   parseLcov,
   parseCoberturaXml as parseNodeCoberturaXml,
+  type ReconciledFileCoverage,
+  type ResolvedFileCoverage,
   resolveCoverageReports,
+  type TypeScriptSourceInput,
 } from "@ata/adapter-node-ts";
 import {
+  type AdvisoryEngineInput,
   checkWorkspaceStaleness,
   createPathRebaser,
   type DiscoveredReport,
@@ -24,6 +34,7 @@ import {
   getGitDiffLines,
   isTestFile,
   linkTestFiles,
+  rankAndAdviseFiles,
 } from "@ata/core";
 import {
   type CoverageReportInfo,
@@ -60,6 +71,8 @@ export interface AnalyzeWorkspaceOptions {
   diffOnly?: boolean;
   /** Extra POSIX glob patterns to exclude from analysis. */
   extraExcludePatterns?: readonly string[];
+  /** Optional Roslyn C# AST bridge configuration (e.g., custom DLL path or injectable runner). */
+  roslynOptions?: RoslynBridgeOptions;
 }
 
 function readGitBranchInfo(
@@ -106,6 +119,49 @@ function toStringKeyedLineHits(lineHits: Readonly<Record<number, number>>): Reco
     result[String(line)] = lineHits[line] ?? 0;
   }
   return result;
+}
+
+function toNumericLineHits(lineHits: Readonly<Record<string, number>>): Record<number, number> {
+  const result: Record<number, number> = {};
+  for (const [key, value] of Object.entries(lineHits)) {
+    const line = Number.parseInt(key, 10);
+    if (Number.isFinite(line) && line > 0) {
+      result[line] = value;
+    }
+  }
+  return result;
+}
+
+function toParsedFileCoverage(resolved: ResolvedFileCoverage): ParsedFileCoverage {
+  return {
+    path: resolved.path,
+    rawPath: resolved.sourceRebasedFrom ?? resolved.path,
+    wasRebased: resolved.sourceRebasedFrom !== undefined,
+    format: resolved.sourceFormat,
+    lineHits: toNumericLineHits(resolved.lineHits),
+    coveredLines: resolved.coveredLines,
+    uncoveredLines: resolved.uncoveredLines,
+    totalLines: resolved.totalLines,
+    coveredLineCount: resolved.coveredLines.length,
+    lineCoveragePct: resolved.lineCoveragePct,
+    branches: resolved.parsedBranches,
+    totalBranches: resolved.totalBranches,
+    coveredBranches: resolved.coveredBranches,
+    branchCoveragePct: resolved.branchCoveragePct,
+    functions: resolved.functions,
+    totalFunctions: resolved.totalFunctions,
+    coveredFunctions: resolved.coveredFunctions,
+    functionCoveragePct: resolved.functionCoveragePct,
+    ...(resolved.statements !== undefined ? { statements: resolved.statements } : {}),
+  };
+}
+
+function toWorkspaceRelativePosix(workspacePath: string, filePath: string): string {
+  const normalized = filePath.replace(/\\/g, "/");
+  if (!path.isAbsolute(filePath)) {
+    return normalized.replace(/^(?:\.\/)+/, "");
+  }
+  return path.relative(workspacePath, filePath).replace(/\\/g, "/");
 }
 
 function mapDotNetReportPathsByFile(
@@ -250,8 +306,9 @@ export function filterWorkspaceAnalysisByDiff(analysis: WorkspaceAnalysis): Work
 }
 
 /**
- * Phase 1 workspace analysis pipeline combining `@ata/core`, `@ata/adapter-node-ts`,
- * and `@ata/adapter-dotnet` into a schema-validated {@link WorkspaceAnalysis} payload.
+ * Full workspace analysis pipeline combining `@ata/core`, `@ata/adapter-node-ts` (TS AST +
+ * coverage reconciliation), `@ata/adapter-dotnet` (batch Roslyn AST + demangled coverage
+ * reconciliation), and `rankAndAdviseFiles` into a schema-validated {@link WorkspaceAnalysis}.
  */
 export async function analyzeWorkspace(
   workspacePathInput: string,
@@ -308,10 +365,10 @@ export async function analyzeWorkspace(
   }
 
   const reportInfos: CoverageReportInfo[] = [];
-  const fileRecords: FileAnalysisRecord[] = [];
+  const advisoryInputs: AdvisoryEngineInput[] = [];
   const seenFilePaths = new Set<string>();
 
-  // --- Node / TypeScript ingestion ---
+  // --- Node / TypeScript ingestion + AST reconciliation ---
   if (nodeTsReports.length > 0) {
     const parsedNodeReports: ParsedCoverageReport[] = [];
     for (const report of nodeTsReports) {
@@ -335,6 +392,7 @@ export async function analyzeWorkspace(
         });
       }
 
+      const nodeCandidates: ResolvedFileCoverage[] = [];
       for (const file of resolvedNode.files) {
         if (
           !sourceFileSet.has(file.path) ||
@@ -344,18 +402,50 @@ export async function analyzeWorkspace(
           continue;
         }
         seenFilePaths.add(file.path);
+        nodeCandidates.push(file);
+      }
 
-        const diffLines = diffLinesMap.get(file.path) ?? [];
-        const record: FileAnalysisRecord = {
-          path: file.path,
+      const tsSourceInputs: TypeScriptSourceInput[] = [];
+      const tsCoverageByPath = new Map<string, ParsedFileCoverage>();
+      for (const file of nodeCandidates) {
+        tsCoverageByPath.set(file.path, toParsedFileCoverage(file));
+        try {
+          const sourceText = readFileSync(path.join(workspacePath, file.path), "utf8");
+          tsSourceInputs.push({ filePath: file.path, sourceText });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          warnings.push(
+            `Failed to read TypeScript source ${file.path} for AST analysis; using coverage-only record: ${message}`,
+          );
+        }
+      }
+
+      const reconciledNodeByPath = new Map<string, ReconciledFileCoverage>();
+      if (tsSourceInputs.length > 0) {
+        try {
+          const reconciledList = analyzeTypeScriptFiles(tsSourceInputs, tsCoverageByPath);
+          for (const reconciled of reconciledList) {
+            reconciledNodeByPath.set(reconciled.filePath, reconciled);
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          warnings.push(
+            `TypeScript AST analysis failed; falling back to coverage-only records: ${message}`,
+          );
+        }
+      }
+
+      for (const file of nodeCandidates) {
+        const reconciled = reconciledNodeByPath.get(file.path);
+        const input: AdvisoryEngineInput = {
+          relativePath: file.path,
           ecosystem: "node-ts",
           ...(file.sourceRebasedFrom ? { sourceRebasedFrom: file.sourceRebasedFrom } : {}),
-          commits90d: churnMap.get(file.path) ?? 0,
-          inCurrentDiff: diffLines.length > 0,
-          changedLinesInDiff: diffLines,
+          gitChurn90d: churnMap.get(file.path) ?? 0,
+          changedLinesInDiff: diffLinesMap.get(file.path) ?? [],
           isCoverageStale: false,
           ...(file.coverageReportPath ? { coverageReportPath: file.coverageReportPath } : {}),
-          coveredLines: file.coveredLines,
+          executedLines: file.coveredLines,
           uncoveredLines: file.uncoveredLines,
           lineHits: file.lineHits,
           totalLines: file.totalLines,
@@ -363,20 +453,19 @@ export async function analyzeWorkspace(
           totalBranches: file.totalBranches,
           coveredBranches: file.coveredBranches,
           branchCoveragePct: file.branchCoveragePct,
-          branches: file.branches,
-          symbols: [],
+          branches: reconciled ? reconciled.branches : file.branches,
+          ...(reconciled ? { partialBranches: reconciled.partialBranches } : {}),
+          ...(reconciled ? { uncoveredErrorPaths: reconciled.uncoveredErrorPaths } : {}),
+          symbols: reconciled ? reconciled.symbols : [],
           linkedTestFiles: linkedTestsMap.get(file.path) ?? [],
-          survivingMutants: [],
-          advisories: [],
-          riskScore: 0,
           excluded: false,
         };
-        fileRecords.push(record);
+        advisoryInputs.push(input);
       }
     }
   }
 
-  // --- .NET (C#) ingestion ---
+  // --- .NET (C#) ingestion + batch Roslyn AST reconciliation ---
   if (dotNetReports.length > 0) {
     const rawDotNetInputs: RawDotNetReportInput[] = [];
     for (const report of dotNetReports) {
@@ -416,28 +505,64 @@ export async function analyzeWorkspace(
           });
         }
 
-        for (const file of aggregatedDotNet.files) {
+        const dotNetCandidates = aggregatedDotNet.files.filter((file) => {
           if (
             !sourceFileSet.has(file.path) ||
             excludedSet.has(file.path) ||
             seenFilePaths.has(file.path)
           ) {
-            continue;
+            return false;
           }
           seenFilePaths.add(file.path);
+          return true;
+        });
 
-          const diffLines = diffLinesMap.get(file.path) ?? [];
+        const reconciledDotNetByPath = new Map<string, ReconciledDotNetFile>();
+        if (dotNetCandidates.length > 0) {
+          const absPaths = dotNetCandidates.map((file) => path.join(workspacePath, file.path));
+          try {
+            const roslynResult = await tryAnalyzeCSharpFiles(absPaths, options.roslynOptions);
+            if (!roslynResult.available) {
+              warnings.push(
+                `Roslyn C# AST analysis unavailable (${roslynResult.reason}); falling back to coverage-only records for .NET files.`,
+              );
+            } else {
+              for (const astError of roslynResult.response.errors) {
+                warnings.push(
+                  `Roslyn AST error for ${toWorkspaceRelativePosix(workspacePath, astError.file)}: ${astError.message}`,
+                );
+              }
+              const reconciledList = reconcileDotNetFiles(
+                roslynResult.response.files,
+                aggregatedDotNet,
+              );
+              for (const reconciled of reconciledList) {
+                reconciledDotNetByPath.set(
+                  toWorkspaceRelativePosix(workspacePath, reconciled.path),
+                  reconciled,
+                );
+              }
+            }
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            warnings.push(
+              `Roslyn C# AST analysis failed (${message}); falling back to coverage-only records for .NET files.`,
+            );
+          }
+        }
+
+        for (const file of dotNetCandidates) {
+          const reconciled = reconciledDotNetByPath.get(file.path);
           const reportPath = dotNetFileReportMap.get(file.path);
-          const record: FileAnalysisRecord = {
-            path: file.path,
+          const input: AdvisoryEngineInput = {
+            relativePath: file.path,
             ecosystem: "dotnet",
             ...(file.sourceRebasedFrom ? { sourceRebasedFrom: file.sourceRebasedFrom } : {}),
-            commits90d: churnMap.get(file.path) ?? 0,
-            inCurrentDiff: diffLines.length > 0,
-            changedLinesInDiff: diffLines,
+            gitChurn90d: churnMap.get(file.path) ?? 0,
+            changedLinesInDiff: diffLinesMap.get(file.path) ?? [],
             isCoverageStale: false,
             ...(reportPath ? { coverageReportPath: reportPath } : {}),
-            coveredLines: file.coveredLines,
+            executedLines: file.coveredLines,
             uncoveredLines: file.uncoveredLines,
             lineHits: toStringKeyedLineHits(file.lineHits),
             totalLines: file.totalLines,
@@ -445,15 +570,15 @@ export async function analyzeWorkspace(
             totalBranches: file.totalBranches,
             coveredBranches: file.coveredBranches,
             branchCoveragePct: file.branchCoveragePct,
-            branches: toBranchSpans(file.branches),
-            symbols: [],
+            branches: reconciled ? reconciled.branches : toBranchSpans(file.branches),
+            ...(reconciled ? { partialBranches: reconciled.partialBranches } : {}),
+            ...(reconciled ? { uncoveredErrorPaths: reconciled.uncoveredErrorPaths } : {}),
+            ...(reconciled ? { isAutoPropertyDto: reconciled.isAutoPropertyDto } : {}),
+            symbols: reconciled ? reconciled.symbols : [],
             linkedTestFiles: linkedTestsMap.get(file.path) ?? [],
-            survivingMutants: [],
-            advisories: [],
-            riskScore: 0,
             excluded: false,
           };
-          fileRecords.push(record);
+          advisoryInputs.push(input);
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -462,33 +587,30 @@ export async function analyzeWorkspace(
     }
   }
 
-  // Sort deterministically by file path in Phase 1 (Risk Score sorting takes over in M2/T13).
-  fileRecords.sort((a, b) => a.path.localeCompare(b.path));
-
-  // Check coverage staleness against source mtimes.
+  // Check coverage staleness against source mtimes prior to ranking.
   const stalenessResult = checkWorkspaceStaleness(
-    fileRecords.map((record) => ({
-      filePath: path.join(workspacePath, record.path),
-      reportPath: record.coverageReportPath ?? null,
+    advisoryInputs.map((input) => ({
+      filePath: path.join(workspacePath, input.relativePath),
+      reportPath: input.coverageReportPath ?? null,
     })),
   );
 
   const staleReportPaths = new Set<string>();
-  for (let i = 0; i < fileRecords.length; i += 1) {
-    const record = fileRecords[i];
+  for (let i = 0; i < advisoryInputs.length; i += 1) {
+    const input = advisoryInputs[i];
     const staleness = stalenessResult.results[i];
-    if (!record || !staleness) {
+    if (!input || !staleness) {
       continue;
     }
-    record.isCoverageStale = staleness.isCoverageStale;
+    input.isCoverageStale = staleness.isCoverageStale;
     if (staleness.sourceMtimeMs !== null) {
-      record.sourceMtimeMs = staleness.sourceMtimeMs;
+      input.sourceMtimeMs = staleness.sourceMtimeMs;
     }
     if (staleness.reportMtimeMs !== null) {
-      record.reportMtimeMs = staleness.reportMtimeMs;
+      input.reportMtimeMs = staleness.reportMtimeMs;
     }
-    if (staleness.isCoverageStale && record.coverageReportPath) {
-      staleReportPaths.add(record.coverageReportPath);
+    if (staleness.isCoverageStale && input.coverageReportPath) {
+      staleReportPaths.add(input.coverageReportPath);
     }
   }
 
@@ -497,6 +619,10 @@ export async function analyzeWorkspace(
       info.isStale = true;
     }
   }
+
+  // Score symbols/files, attach V1 deterministic advisories, and sort by riskScore desc (path asc tie-break).
+  const ranked = rankAndAdviseFiles(advisoryInputs);
+  const fileRecords = ranked.files;
 
   const ecosystems = [...new Set<Ecosystem>([...detection.ecosystems])].sort();
   const analysis: WorkspaceAnalysis = {
