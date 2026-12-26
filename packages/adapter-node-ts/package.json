@@ -22,6 +22,7 @@
   },
   "dependencies": {
     "@ata/core": "workspace:*",
-    "@ata/shared": "workspace:*"
+    "@ata/shared": "workspace:*",
+    "typescript": "^5.9.3"
   }
 }
