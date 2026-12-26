@@ -64,11 +64,11 @@ Rather than building separate review pipelines for Node/TypeScript and .NET, eco
 
 Every adapter outputs the same per-file record so the GUI and Advisory Engine remain completely language-agnostic:
 
-* **File Metadata:** Path, ecosystem (`node-ts` | `dotnet`), Git churn count (commits in last 30–90 days), and whether the file is in the current Git diff.
-* **Symbols (Functions / Methods / Endpoints):** Name, start/end lines, visibility (`public`/`exported` vs `private`), cyclomatic complexity, and parameters.
-* **Coverage Map:** Executed lines, uncovered lines, and **partial branches** (e.g., an `if` or `??` where only one path ran).
-* **Linked Test Files:** Best-effort mapping to sibling or matching test files (`*.spec.ts`, `*.test.ts`, `*Tests.cs`) so the reviewer can jump straight to where new tests belong.
-* **Advisories:** Structured findings with severity, category (`untested-branch`, `untested-error-path`, `boundary-risk`, `surviving-mutant`, `zero-coverage-export`), line range, and a short remediation hint.
+* **File Metadata:** Path (rebased from container/CI prefixes to workspace-relative paths), ecosystem (`node-ts` | `dotnet`), Git churn count (commits in last 30–90 days), whether the file is in the current Git diff, and `isCoverageStale` (whether the source file was modified after the ingested coverage report was generated).
+* **Symbols (Functions / Methods / Endpoints):** Name, start/end lines, visibility (`public`/`exported` vs `private`), cyclomatic complexity, parameters, and symbol-level risk breakdown.
+* **Coverage Map:** Executed lines, uncovered lines, and **partial branches** (reconciled to AST branch spans so compound single-line conditions like `a?.b && c ?? d` report which path missed).
+* **Linked Test Files:** Mapping to sibling/matching test files (`*.spec.ts`, `*.test.ts`, `*Tests.cs`) augmented by static import/symbol-reference scanning so integration test suites are also linked.
+* **Advisories:** Structured findings with severity, category (`untested-branch`, `untested-error-path`, `boundary-risk`, `surviving-mutant`, `zero-coverage-export`, `uncovered-diff-line`), line range, and a short remediation hint.
 
 ---
 
@@ -78,8 +78,8 @@ Both ecosystems have mature coverage formats and AST tooling. The adapter's job 
 
 | Layer | Node.js / TypeScript | .NET (C#) |
 | :--- | :--- | :--- |
-| **Coverage Formats to Ingest** | Istanbul JSON (`coverage-final.json`), LCOV (`lcov.info`), or Cobertura XML from Jest, Vitest, or `c8` (V8 native coverage) | Cobertura XML (`coverage.cobertura.xml`) or Coverlet JSON from `coverlet.collector` (`--collect:"XPlat Code Coverage"`), `coverlet.MTP` (`--coverlet` for `Microsoft.Testing.Platform`), or `dotnet-coverage` |
-| **AST & Static Inspection** | TypeScript Compiler API (or `ts-morph`) to extract exported functions, `try/catch` blocks, optional chaining, and branch complexity | Lightweight Roslyn CLI helper (small self-contained .NET tool invoked by the backend) to parse `.cs` syntax trees, public methods, minimal API route mappings, and exception handlers |
+| **Coverage Formats to Ingest** | Istanbul JSON (`coverage-final.json` — preferred for exact `branchMap` column spans), LCOV (`lcov.info`), or Cobertura XML from Jest, Vitest, or `c8` (V8 native coverage) | Cobertura XML (`coverage.cobertura.xml`) or Coverlet JSON (`coverlet.collector`, `coverlet.MTP`, `dotnet-coverage`) with **C# compiler state-machine demangling** (`<MethodAsync>d__N` and `<>c__DisplayClass` folded back into parent methods) |
+| **AST & Static Inspection** | TypeScript Compiler API (`ts.createSourceFile` syntax pass) to extract exported functions, route handlers, `try/catch` blocks, optional chaining, and branch complexity | Batch Roslyn CLI helper (`CSharpSyntaxTree.ParseText` over stdin file batches — zero MSBuild restore required, `RollForward=Major`) to parse `.cs` syntax trees, public methods, Minimal API/Controller routes, pattern matching, and exception handlers |
 | **Targeted Mutation Testing (Optional)** | StrykerJS (`npx stryker run -m <file>`) reading its JSON report to surface surviving mutants | Stryker.NET (`dotnet stryker --mutate <file>`) reading its JSON report for surviving mutants |
 | **Noise Exclusions (Defaults)** | `*.d.ts`, `dist/`, barrel `index.ts` re-exports, generated GraphQL/OpenAPI types | `Migrations/`, `*.Designer.cs`, `obj/`, `bin/`, simple auto-property DTOs/records |
 
@@ -91,13 +91,29 @@ Raw line coverage hides serious blind spots: TypeScript code using optional chai
 
 ### 5.1 Risk-Based Prioritization
 
-Rank every file and symbol using a transparent **Risk Score** instead of sorting by lowest coverage percentage:
+Rank every symbol first—and then roll up to the file level—using a transparent, log-damped **Risk Score** instead of sorting by raw line coverage percentage.
+
+If a symbol $s$ has **0 uncovered lines, 0 uncovered branches, and 0 surviving mutants**, its risk is strictly $\text{SymbolRisk}(s) = 0$ (so thoroughly tested complex code never pollutes the triage queue). Otherwise:
 
 $$
-\text{Risk} = (\text{Uncovered Branches} + 1) \times \text{Cyclomatic Complexity} \times \text{Recent Git Churn Weight}
+\text{GapFactor}(s) = \text{UncoveredBranches}(s) + 0.5 \cdot \mathbb{I}(\text{UncoveredLines}(s) > 0) + 2.0 \cdot \mathbb{I}(\text{IsZeroCoveragePublic}(s)) + 1.5 \cdot \text{SurvivingMutants}(s)
 $$
 
-This pushes high-complexity, frequently modified business logic to the top of the review queue while burying stable boilerplate and DTOs.
+$$
+\text{ChurnWeight}(f) = 1.0 + \ln(1 + \text{Commits}_{90d}(f)) + 0.75 \cdot \mathbb{I}(\text{InCurrentDiff}(f))
+$$
+
+$$
+\text{SymbolRisk}(s) = \text{GapFactor}(s) \times \log_2(1 + \text{CyclomaticComplexity}(s)) \times \text{ChurnWeight}(f) \times \text{VisibilityWeight}(s)
+$$
+
+where $\text{VisibilityWeight}(s) = 1.25$ for exported/public/endpoint symbols and $1.0$ for internal/private helpers, and file-level risk rolls up as:
+
+$$
+\text{FileRisk}(f) = \max_{s \in f} \text{SymbolRisk}(s) + 0.25 \sum_{s \neq s_{\max}} \text{SymbolRisk}(s)
+$$
+
+This guarantees untouched legacy blind spots ($\text{Commits}_{90d} = 0 \implies \text{ChurnWeight} = 1.0$) remain visible, prevents giant files from quadratically dwarfing cohesive modules, and pushes high-complexity, frequently modified business logic to the top of the review queue.
 
 ### 5.2 Deterministic Advisory Rules (V1 Core)
 
@@ -150,8 +166,9 @@ The interface is organized into three focused views so it feels like a fast engi
 
 ---
 
-## 8. Open Decisions to Finalize
+## 8. Architectural Decisions & Security Guardrails (Finalized)
 
-* \[ \] **Delivery Model:** Local-first CLI + browser GUI vs. standalone desktop app (Electron/Tauri).
-* \[ \] **Primary Workflow:** Focus V1 on reviewing existing checkouts/PR diffs vs. running and managing test suites directly from the GUI.
-* \[ \] **AI Integration:** Purely deterministic advisory engine vs. first-class opt-in LLM advisory layer in V1.
+* \[x\] **Delivery Model — Local CLI + Browser Web Workbench (Transport-Decoupled):** Build V1–V2 as a local CLI daemon (`ata [repo-path]`) serving a React + Vite web UI on `127.0.0.1`. This inherits the developer's active shell environment (`nvm`/`fnm`, `pnpm`, `dotnet`, Docker), enables headless CI/agent execution (`ata scan --format json|markdown`) from the same core engine, and avoids macOS/Windows code-signing and sidecar bundling friction. All UI-to-server calls pass through a `TransportClient` interface so an optional Tauri v2 desktop wrapper can be added later without UI or core changes.
+* \[x\] **Primary Workflow — Report Ingestion & Diff Triage First:** Phases 1–2 focus on instant ingestion of existing coverage reports (with path rebasing and stale-report warnings) and Git diff triage; Phase 3 adds interactive test execution and single-file Stryker mutation runs.
+* \[x\] **AI Integration — Deterministic Core + Agent Prompt Exporter:** V1/V2 rely 100% on fast, offline deterministic AST + coverage heuristics, paired with one-click **Export Review Checklist (Markdown)** and **Copy Targeted Agent Prompt** actions rather than requiring LLM API keys.
+* \[x\] **Localhost Execution Security:** Bind the local API server strictly to `127.0.0.1`, enforce `Host`/`Origin` header checks plus a per-session CSRF token, and invoke child runners via parameterized `spawn(..., { shell: false })` with cancellation and timeout controls.
