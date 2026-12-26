@@ -3,6 +3,7 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { RunnerManager } from "@ata/core";
 import type {
   DirectoryEntry,
   DirectoryListing,
@@ -15,12 +16,14 @@ import type {
   WorkspaceSelectRequest,
 } from "@ata/shared";
 import {
+  type AnalyzeWorkspaceOptions,
   analyzeWorkspace,
   filterWorkspaceAnalysisByDiff,
   InvalidWorkspaceError,
   WorkspaceNotFoundError,
 } from "./analyzer.js";
 import { handleExportRequest, parseExportRequestBody } from "./export-handler.js";
+import { handleRunRoute } from "./run-routes.js";
 import {
   buildSessionCookieHeader,
   extractSessionToken,
@@ -76,6 +79,8 @@ export interface StartServerOptions {
    * all mutating endpoints. Defaults to `false` (mutations always require the token).
    */
   requireTokenForApiReads?: boolean;
+  /** Optional injected RunnerManager instance for test/custom lifecycle configuration. */
+  runnerManager?: RunnerManager;
 }
 
 export interface ServerInstance {
@@ -86,6 +91,7 @@ export interface ServerInstance {
   bootstrapUrl: string;
   token: string;
   store: WorkspaceStore;
+  runner: RunnerManager;
   getActiveAnalysis(): WorkspaceAnalysis | null;
   close(): Promise<void>;
 }
@@ -440,19 +446,33 @@ export async function startServer(options: StartServerOptions = {}): Promise<Ser
   const token = options.token ?? generateSessionToken();
   const requireTokenForApiReads = options.requireTokenForApiReads ?? false;
   const store = new WorkspaceStore({ storePath: options.storePath });
+  const runner = options.runnerManager ?? new RunnerManager();
   const staticDir = options.staticDir ? path.resolve(options.staticDir) : undefined;
+  const openSseClosers = new Set<() => void>();
 
   let activeAnalysis: WorkspaceAnalysis | null = null;
+  let activeAnalyzeOptions: AnalyzeWorkspaceOptions = {};
   if (options.workspacePath) {
-    activeAnalysis = await analyzeWorkspace(options.workspacePath, {
-      reportPaths: options.reportPaths,
-    });
+    activeAnalyzeOptions = { reportPaths: options.reportPaths };
+    activeAnalysis = await analyzeWorkspace(options.workspacePath, activeAnalyzeOptions);
     store.record({
       path: activeAnalysis.workspacePath,
       name: activeAnalysis.workspaceName,
       ecosystems: activeAnalysis.ecosystems,
     });
   }
+
+  const refreshActiveWorkspace = async (workspacePath: string): Promise<void> => {
+    const resolvedTarget = path.resolve(workspacePath);
+    if (!activeAnalysis || path.resolve(activeAnalysis.workspacePath) !== resolvedTarget) {
+      return;
+    }
+    const refreshed = await analyzeWorkspace(resolvedTarget, activeAnalyzeOptions);
+    // Guard against workspace switch while re-analysis was running.
+    if (activeAnalysis && path.resolve(activeAnalysis.workspacePath) === resolvedTarget) {
+      activeAnalysis = refreshed;
+    }
+  };
 
   let boundPort = requestedPort;
 
@@ -518,12 +538,14 @@ export async function startServer(options: StartServerOptions = {}): Promise<Ser
         }
 
         try {
-          const fullAnalysis = await analyzeWorkspace(parsedBody.path, {
+          const nextAnalyzeOptions: AnalyzeWorkspaceOptions = {
             reportPaths: parsedBody.reportPaths,
             baseBranch: parsedBody.baseBranch,
             pathMappings: parsedBody.pathMappings,
-          });
+          };
+          const fullAnalysis = await analyzeWorkspace(parsedBody.path, nextAnalyzeOptions);
           activeAnalysis = fullAnalysis;
+          activeAnalyzeOptions = nextAnalyzeOptions;
           store.record({
             path: fullAnalysis.workspacePath,
             name: fullAnalysis.workspaceName,
@@ -569,6 +591,28 @@ export async function startServer(options: StartServerOptions = {}): Promise<Ser
 
         sendJson(res, 200, result.payload);
         return;
+      }
+
+      if (pathname === "/api/runs" || pathname.startsWith("/api/runs/")) {
+        const handled = await handleRunRoute(req, res, method, url, {
+          runner,
+          token,
+          getActiveAnalysis: () => activeAnalysis,
+          refreshActiveWorkspace,
+          readJsonBody,
+          sendJson,
+          sendError,
+          setSecurityHeaders,
+          registerSseClose: (closeFn) => {
+            openSseClosers.add(closeFn);
+            return () => {
+              openSseClosers.delete(closeFn);
+            };
+          },
+        });
+        if (handled) {
+          return;
+        }
       }
 
       if (method === "GET" && pathname === "/api/workspaces/recent") {
@@ -711,16 +755,32 @@ export async function startServer(options: StartServerOptions = {}): Promise<Ser
   const url = `http://${LOOPBACK_HOST}:${boundPort}`;
   const bootstrapUrl = `${url}/?${SESSION_TOKEN_QUERY_PARAM}=${encodeURIComponent(token)}`;
 
-  const close = (): Promise<void> =>
-    new Promise((resolve, reject) => {
-      server.close((error) => {
-        if (error) {
-          reject(error);
-        } else {
-          resolve();
-        }
-      });
-    });
+  let closePromise: Promise<void> | null = null;
+  const close = (): Promise<void> => {
+    if (closePromise) {
+      return closePromise;
+    }
+    closePromise = (async () => {
+      for (const closeSse of [...openSseClosers]) {
+        closeSse();
+      }
+      openSseClosers.clear();
+      await runner.cancelAll();
+      if (server.listening) {
+        await new Promise<void>((resolve, reject) => {
+          server.close((error) => {
+            if (error) {
+              reject(error);
+            } else {
+              resolve();
+            }
+          });
+          server.closeAllConnections?.();
+        });
+      }
+    })();
+    return closePromise;
+  };
 
   return {
     server,
@@ -730,6 +790,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Ser
     bootstrapUrl,
     token,
     store,
+    runner,
     getActiveAnalysis: () => activeAnalysis,
     close,
   };
