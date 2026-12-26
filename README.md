@@ -14,6 +14,22 @@ AppTestingAdvisor runs entirely on your machine with zero cloud dependencies:
   * **Node.js / TypeScript (`@ata/adapter-node-ts`)** — Istanbul JSON, LCOV, and Cobertura XML parsers + TypeScript Compiler API (`ts.createSourceFile`) AST extractor + StrykerJS mutation adapter.
   * **.NET / C# (`@ata/adapter-dotnet` + `tools/dotnet-ast-analyzer`)** — Cobertura XML & Coverlet JSON parsers with C# async/lambda state-machine demangling + batch Roslyn `CSharpSyntaxTree` CLI helper + Stryker.NET mutation adapter.
 
+## Quickstart with `make`
+
+A root `Makefile` wraps dependency installation, full-stack builds (TypeScript packages, Vite UI, and the .NET Roslyn AST analyzer), local serving, and verification:
+
+```bash
+make help                                   # List all targets & variables
+make install                                # pnpm install + dotnet restore
+make build                                  # Build Roslyn analyzer, packages, and UI dist
+make demo                                   # Build & launch workbench on fixtures/polyglot-sample
+make run REPO=/path/to/repo REPORT=coverage # Build & launch against any local repository
+make dev REPO=fixtures/polyglot-sample      # Run backend (4173) + Vite HMR UI (5173) together
+make scan REPO=fixtures/polyglot-sample FORMAT=markdown
+make check                                  # Build analyzer + lint + typecheck + test
+make clean                                  # Remove dist, tsbuildinfo, and .NET bin/obj outputs
+```
+
 ## Prerequisites & Local Build
 
 * **Node.js:** `24+`
