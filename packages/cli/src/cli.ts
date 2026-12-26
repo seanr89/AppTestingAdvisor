@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { LOOPBACK_HOST, type ServerInstance, startServer } from "@ata/server";
+import { runScan, type ScanResult } from "./scan.js";
 
 export interface ParsedCliArgs {
   workspacePath?: string;
@@ -28,8 +29,10 @@ export interface RunCliOptions {
 }
 
 export interface RunningCli {
-  args: ParsedCliArgs;
+  args?: ParsedCliArgs;
+  scan?: ScanResult;
   server?: ServerInstance;
+  exitCode?: 0 | 1;
   cleanup: () => Promise<void>;
 }
 
@@ -41,12 +44,15 @@ export function formatHelpText(): string {
     "",
     "Usage:",
     "  ata [repo-path] [options]",
+    "  ata scan [repo-path] [--diff] [--base <ref>] [--report <path>...] --format json|markdown [--fail-on-high-risk]",
     "",
-    "Options:",
+    "GUI Launcher Options:",
     "  -p, --port <number>    Port to bind on 127.0.0.1 (default: 4173; 0 for ephemeral)",
     "  -r, --report <path>    Coverage report file, directory, or dir/* glob (repeatable)",
     "      --no-open          Do not automatically open the browser",
     "  -h, --help             Show this help message",
+    "",
+    "Run `ata scan --help` for headless CLI options.",
     "",
   ].join("\n");
 }
@@ -145,6 +151,23 @@ export async function runCli(
   const openUrl = options.openUrl ?? openBrowserUrl;
   const registerSignalHandlers = options.registerSignalHandlers ?? true;
 
+  if (argv[0] === "scan") {
+    const scan = await runScan(argv.slice(1), {
+      stdout: (output) => {
+        if (options.stdout) {
+          options.stdout(output);
+        } else {
+          process.stdout.write(output);
+        }
+      },
+    });
+    return {
+      scan,
+      exitCode: scan.exitCode,
+      cleanup: async () => {},
+    };
+  }
+
   const args = parseCliArgs(argv);
   if (args.help) {
     writeLine(formatHelpText());
@@ -218,9 +241,15 @@ function isExecutedDirectly(): boolean {
 }
 
 if (isExecutedDirectly()) {
-  runCli(process.argv.slice(2)).catch((error: unknown) => {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error(`ata error: ${message}`);
-    process.exitCode = 1;
-  });
+  runCli(process.argv.slice(2))
+    .then((running) => {
+      if (running.exitCode !== undefined && running.exitCode !== 0) {
+        process.exitCode = running.exitCode;
+      }
+    })
+    .catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`ata error: ${message}`);
+      process.exitCode = 1;
+    });
 }
