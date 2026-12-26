@@ -1,0 +1,26 @@
+{
+  "name": "@ata/core",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Workspace detection, noise exclusions, coverage path rebasing, and stale-report detection for AppTestingAdvisor.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b ../shared && tsc -p tsconfig.test.json --noEmit",
+    "test": "vitest run --root ../.. packages/core/src"
+  },
+  "dependencies": {
+    "@ata/shared": "workspace:*"
+  }
+}
