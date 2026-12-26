@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+*.tsbuildinfo
+
+# Test & coverage outputs
+coverage/
+TestResults/
+
+# .NET build outputs
+bin/
+obj/
+
+# Logs & local environment
+*.log
+.env
+.env.*.local
+
+# OS metadata
+.DS_Store
