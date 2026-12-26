@@ -45,6 +45,12 @@ export interface SourceInspectorProps {
   onCopyAgentPrompt?: (symbolId?: string) => void;
   isCopyingPrompt?: boolean;
   copiedPromptSymbolId?: string | null;
+  /** Single-file mutation audit callback (T17). */
+  onRunMutationAudit?: () => void;
+  isRunningMutationAudit?: boolean;
+  /** Non-fatal notice shown when single-file mutation tooling is unavailable. */
+  mutationNotice?: string | null;
+  onDismissMutationNotice?: () => void;
   /** Optional action bar override for the Advisory Panel. */
   advisoryHeaderActions?: ReactNode;
 }
@@ -131,6 +137,10 @@ export function SourceInspector({
   onCopyAgentPrompt,
   isCopyingPrompt = false,
   copiedPromptSymbolId = null,
+  onRunMutationAudit,
+  isRunningMutationAudit = false,
+  mutationNotice = null,
+  onDismissMutationNotice,
   advisoryHeaderActions,
 }: SourceInspectorProps) {
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -698,6 +708,10 @@ export function SourceInspector({
               onCopyAgentPrompt={onCopyAgentPrompt}
               isCopyingPrompt={isCopyingPrompt}
               isPromptCopied={copiedPromptSymbolId === "__file__"}
+              onRunMutationAudit={onRunMutationAudit}
+              isRunningMutationAudit={isRunningMutationAudit}
+              mutationNotice={mutationNotice}
+              onDismissMutationNotice={onDismissMutationNotice}
               headerActions={advisoryHeaderActions}
             />
 

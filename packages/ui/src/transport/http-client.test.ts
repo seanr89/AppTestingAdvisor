@@ -152,13 +152,12 @@ describe("HttpTransportClient", () => {
     expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(
       JSON.stringify({ workspacePath: "/repo", ecosystem: "node-ts", mode: "coverage" }),
     );
-    expect(fetchMock.mock.calls[1]?.[0]).toBe("/api/runs");
+    expect(fetchMock.mock.calls[1]?.[0]).toBe("/api/mutation-audit");
     expect(fetchMock.mock.calls[1]?.[1]?.body).toBe(
       JSON.stringify({
         workspacePath: "/repo",
         filePath: "src/index.ts",
         ecosystem: "node-ts",
-        mode: "mutation",
       }),
     );
     expect(fetchMock.mock.calls[2]?.[0]).toBe("/api/runs/run%2F123/cancel");

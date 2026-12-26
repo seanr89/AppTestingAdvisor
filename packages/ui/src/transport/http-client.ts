@@ -6,6 +6,7 @@ import type {
   FileDetailResponse,
   HealthResponse,
   MutationAuditRequest,
+  MutationAuditResponse,
   RecentWorkspace,
   RunCancelResponse,
   RunLogEvent,
@@ -214,12 +215,9 @@ export class HttpTransportClient implements TransportClient {
     });
   }
 
-  startMutationAudit(request: MutationAuditRequest): Promise<RunStartResponse> {
-    return this.request<RunStartResponse>("POST", "/api/runs", {
-      body: {
-        ...request,
-        mode: "mutation",
-      },
+  startMutationAudit(request: MutationAuditRequest): Promise<MutationAuditResponse> {
+    return this.request<MutationAuditResponse>("POST", "/api/mutation-audit", {
+      body: request,
       mutating: true,
     });
   }

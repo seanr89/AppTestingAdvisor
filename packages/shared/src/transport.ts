@@ -3,7 +3,9 @@ import type {
   DirectoryListing,
   Ecosystem,
   FileAnalysisRecord,
+  SurvivingMutant,
   WorkspaceAnalysis,
+  WorkspaceSummary,
 } from "./schema.js";
 
 export type { DirectoryEntry, DirectoryListing };
@@ -85,6 +87,29 @@ export interface MutationAuditRequest {
   projectPath?: string;
 }
 
+export interface MutationAuditUnavailableResponse {
+  status: "unavailable";
+  available: false;
+  setupHint: string;
+  filePath: string;
+  ecosystem: Ecosystem;
+}
+
+export interface MutationAuditCompletedResponse extends RunStartResponse {
+  status: "completed";
+  available: true;
+  filePath: string;
+  ecosystem: Ecosystem;
+  file: FileAnalysisRecord;
+  survivingMutants: SurvivingMutant[];
+  mutantsCount: number;
+  reportPath: string;
+  summary: WorkspaceSummary;
+}
+
+export type MutationAuditResponse =
+  MutationAuditUnavailableResponse | MutationAuditCompletedResponse;
+
 export interface ExportRequest {
   workspacePath: string;
   format: ExportFormat;
@@ -117,7 +142,7 @@ export interface TransportClient {
   getAnalysis(workspacePath: string, options?: { diffOnly?: boolean }): Promise<WorkspaceAnalysis>;
   getFileDetail(workspacePath: string, filePath: string): Promise<FileDetailResponse>;
   startCoverageRun(request: RunStartRequest): Promise<RunStartResponse>;
-  startMutationAudit(request: MutationAuditRequest): Promise<RunStartResponse>;
+  startMutationAudit(request: MutationAuditRequest): Promise<MutationAuditResponse>;
   cancelRun(runId: string): Promise<RunCancelResponse>;
   subscribeRunLogs(
     runId: string,

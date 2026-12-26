@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import type {
   FileDetailResponse,
+  MutationAuditResponse,
   RunLogEvent,
   TransportClient,
   WorkspaceAnalysis,
@@ -422,6 +423,218 @@ describe("App Run Coverage Now & Live SSE Runner Drawer (T16)", () => {
     await waitFor(() => {
       expect(screen.getByTestId("runner-status-badge").textContent).toContain("cancelled");
       expect(screen.queryByRole("button", { name: "Cancel Run" })).toBeNull();
+    });
+  });
+});
+
+describe("App Run Mutation Audit (T18)", () => {
+  it("shows loading state and displays non-fatal setup notice banner when Stryker is unavailable", async () => {
+    const setupHint =
+      "StrykerJS is not installed in this workspace. Install it with: pnpm add -D @stryker-mutator/core @stryker-mutator/vitest-runner";
+
+    let resolveAudit: ((value: MutationAuditResponse) => void) | null = null;
+    const startMutationAudit = vi.fn<TransportClient["startMutationAudit"]>().mockImplementation(
+      () =>
+        new Promise<MutationAuditResponse>((resolve) => {
+          resolveAudit = resolve;
+        }),
+    );
+
+    const fileDetail: FileDetailResponse = {
+      file: DIFF_FILE,
+      language: "typescript",
+      content: "export function pay() { return true; }",
+    };
+
+    render(
+      <App
+        transport={makeTransport({
+          getFileDetail: vi.fn().mockResolvedValue(fileDetail),
+          startMutationAudit,
+        })}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("payment-client.ts")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByText("payment-client.ts"));
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Run Mutation Audit" })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Run Mutation Audit" }));
+
+    await waitFor(() => {
+      expect(startMutationAudit).toHaveBeenCalledWith({
+        workspacePath: "/repo",
+        filePath: "ts-app/src/payment-client.ts",
+        ecosystem: "node-ts",
+      });
+      const loadingBtn = screen.getByRole("button", {
+        name: "Running Audit…",
+      }) as HTMLButtonElement;
+      expect(loadingBtn.disabled).toBe(true);
+    });
+
+    act(() => {
+      resolveAudit?.({
+        status: "unavailable",
+        available: false,
+        setupHint,
+        filePath: "ts-app/src/payment-client.ts",
+        ecosystem: "node-ts",
+      });
+    });
+
+    await waitFor(() => {
+      const banner = screen.getByTestId("mutation-unavailable-banner");
+      expect(banner.textContent).toContain(setupHint);
+      expect(screen.getByRole("button", { name: "Run Mutation Audit" })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss mutation audit notice" }));
+    expect(screen.queryByTestId("mutation-unavailable-banner")).toBeNull();
+  });
+
+  it("refreshes analysis and fileDetail on completion to show surviving-mutant gutter markers, elevated Risk Score, and advisory", async () => {
+    const cleanFile = {
+      ...DIFF_FILE,
+      path: "ts-app/src/eligibility.ts",
+      isCoverageStale: false,
+      coveredLines: [1, 2, 3],
+      uncoveredLines: [],
+      totalLines: 3,
+      lineCoveragePct: 100,
+      totalBranches: 2,
+      coveredBranches: 2,
+      branchCoveragePct: 100,
+      riskScore: 0,
+      survivingMutants: [],
+      advisories: [],
+    };
+
+    const mutatedFile = {
+      ...cleanFile,
+      riskScore: 9.4,
+      survivingMutants: [
+        {
+          id: "ts-eq-1",
+          mutatorName: "EqualityOperator",
+          status: "Survived" as const,
+          original: "age >= 18",
+          replacement: "age > 18",
+          description: "Boundary flip survived: age >= 18 -> age > 18",
+          startLine: 2,
+          endLine: 2,
+          symbolName: "isEligible",
+        },
+      ],
+      advisories: [
+        {
+          id: "adv-mut-1",
+          filePath: "ts-app/src/eligibility.ts",
+          symbolName: "isEligible",
+          category: "surviving-mutant" as const,
+          severity: "high" as const,
+          title: "Surviving mutant: EqualityOperator (age >= 18 -> age > 18)",
+          message: "Tests passed when age >= 18 was mutated to age > 18.",
+          remediationHint: "Add a boundary test asserting isEligible(18) === true.",
+          startLine: 2,
+          endLine: 2,
+          linkedTestFiles: [],
+        },
+      ],
+    };
+
+    const initialAnalysis = makeAnalysis([cleanFile], 0);
+    const updatedAnalysis = makeAnalysis([mutatedFile], 0);
+    updatedAnalysis.summary = {
+      ...updatedAnalysis.summary,
+      survivingMutantCount: 1,
+      totalAdvisories: 1,
+    };
+
+    const eligibilitySource = [
+      "export function isEligible(age: number): boolean {",
+      "  return age >= 18;",
+      "}",
+    ].join("\n");
+
+    const getAnalysis = vi
+      .fn<TransportClient["getAnalysis"]>()
+      .mockResolvedValueOnce(initialAnalysis)
+      .mockResolvedValueOnce(updatedAnalysis);
+
+    const getFileDetail = vi
+      .fn<TransportClient["getFileDetail"]>()
+      .mockResolvedValueOnce({
+        file: cleanFile,
+        language: "typescript",
+        content: eligibilitySource,
+      })
+      .mockResolvedValueOnce({
+        file: mutatedFile,
+        language: "typescript",
+        content: eligibilitySource,
+      });
+
+    const startMutationAudit = vi.fn<TransportClient["startMutationAudit"]>().mockResolvedValue({
+      runId: "mut-1",
+      command: "npx --no-install stryker run --mutate ts-app/src/eligibility.ts",
+      status: "completed",
+      startedAt: "2026-12-26T10:40:00.000Z",
+      available: true,
+      filePath: "ts-app/src/eligibility.ts",
+      ecosystem: "node-ts",
+      file: mutatedFile,
+      survivingMutants: mutatedFile.survivingMutants,
+      mutantsCount: 1,
+      reportPath: "reports/mutation/mutation.json",
+      summary: updatedAnalysis.summary,
+    });
+
+    render(
+      <App
+        transport={makeTransport({
+          getAnalysis,
+          getFileDetail,
+          startMutationAudit,
+        })}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("eligibility.ts")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByText("eligibility.ts"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("advisory-empty-state")).toBeTruthy();
+      expect(screen.queryByTestId("mutant-gutter-line-2")).toBeNull();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Run Mutation Audit" }));
+
+    await waitFor(() => {
+      expect(startMutationAudit).toHaveBeenCalledWith({
+        workspacePath: "/repo",
+        filePath: "ts-app/src/eligibility.ts",
+        ecosystem: "node-ts",
+      });
+      expect(getAnalysis).toHaveBeenCalledTimes(2);
+      expect(getFileDetail).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId("mutant-gutter-line-2")).toBeTruthy();
+      expect(screen.getByTestId("mutant-inline-callout").textContent).toContain(
+        "age >= 18 -> age > 18",
+      );
+      expect(screen.getByTestId("advisory-group-surviving-mutant").textContent).toContain(
+        "age >= 18 -> age > 18",
+      );
+      expect(screen.getByText("9.4")).toBeTruthy();
     });
   });
 });

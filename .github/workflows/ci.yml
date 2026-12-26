@@ -53,5 +53,8 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Build .NET Roslyn AST analyzer
+        run: dotnet build tools/dotnet-ast-analyzer/DotNetAstAnalyzer.csproj --nologo
+
       - name: Test
         run: pnpm test

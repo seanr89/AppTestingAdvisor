@@ -7,9 +7,11 @@ import {
   Copy,
   Download,
   FlaskConical,
+  Info,
   Loader2,
   ShieldAlert,
   Sparkles,
+  X,
   Zap,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -28,6 +30,10 @@ export interface AdvisoryPanelProps {
   isPromptCopied?: boolean;
   /** Single-file mutation audit callback (T17). */
   onRunMutationAudit?: () => void;
+  isRunningMutationAudit?: boolean;
+  /** Non-fatal notice shown when single-file mutation tooling is unavailable. */
+  mutationNotice?: string | null;
+  onDismissMutationNotice?: () => void;
   /**
    * Optional full action bar override rendered at the top of the Advisory Panel.
    */
@@ -41,6 +47,7 @@ interface ActionBarProps {
   isCopyingPrompt?: boolean;
   isPromptCopied?: boolean;
   onRunMutationAudit?: () => void;
+  isRunningMutationAudit?: boolean;
 }
 
 function DefaultActionBarSlot({
@@ -50,6 +57,7 @@ function DefaultActionBarSlot({
   isCopyingPrompt = false,
   isPromptCopied = false,
   onRunMutationAudit,
+  isRunningMutationAudit = false,
 }: ActionBarProps) {
   return (
     <div
@@ -107,20 +115,24 @@ function DefaultActionBarSlot({
       <button
         type="button"
         onClick={onRunMutationAudit}
-        disabled={!onRunMutationAudit}
+        disabled={!onRunMutationAudit || isRunningMutationAudit}
         title={
           onRunMutationAudit
-            ? "Run single-file mutation audit"
-            : "Run single-file Stryker mutation audit — available in T17"
+            ? "Run single-file Stryker mutation audit"
+            : "Run single-file Stryker mutation audit — unavailable"
         }
         className={`inline-flex items-center gap-1 rounded border border-[#232e40] bg-[#141a25] px-2 py-1 text-[10.5px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
           onRunMutationAudit
-            ? "text-slate-200 hover:border-slate-500 hover:bg-[#1b2231]"
+            ? "text-slate-200 hover:border-slate-500 hover:bg-[#1b2231] disabled:cursor-not-allowed disabled:opacity-60"
             : "text-slate-400 opacity-65 disabled:cursor-not-allowed"
         }`}
       >
-        <Zap className="h-3 w-3" aria-hidden="true" />
-        Run Mutation Audit
+        {isRunningMutationAudit ? (
+          <Loader2 className="h-3 w-3 animate-spin text-fuchsia-300" aria-hidden="true" />
+        ) : (
+          <Zap className="h-3 w-3" aria-hidden="true" />
+        )}
+        {isRunningMutationAudit ? "Running Audit…" : "Run Mutation Audit"}
       </button>
     </div>
   );
@@ -136,6 +148,9 @@ export function AdvisoryPanel({
   isCopyingPrompt = false,
   isPromptCopied = false,
   onRunMutationAudit,
+  isRunningMutationAudit = false,
+  mutationNotice = null,
+  onDismissMutationNotice,
   headerActions,
 }: AdvisoryPanelProps) {
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
@@ -208,8 +223,37 @@ export function AdvisoryPanel({
           isCopyingPrompt={isCopyingPrompt}
           isPromptCopied={isPromptCopied}
           onRunMutationAudit={onRunMutationAudit}
+          isRunningMutationAudit={isRunningMutationAudit}
         />
       )}
+
+      {/* Non-fatal mutation audit setup notice */}
+      {mutationNotice ? (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="mutation-unavailable-banner"
+          className="flex items-start gap-2 border-b border-amber-500/30 bg-amber-500/[0.08] px-3.5 py-2.5 text-[11px] text-amber-100"
+        >
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="font-semibold text-amber-200">Mutation Audit Unavailable</div>
+            <p className="break-words font-mono text-[10.5px] leading-relaxed text-amber-100/90">
+              {mutationNotice}
+            </p>
+          </div>
+          {onDismissMutationNotice ? (
+            <button
+              type="button"
+              onClick={onDismissMutationNotice}
+              aria-label="Dismiss mutation audit notice"
+              className="rounded p-0.5 text-amber-300/80 transition hover:bg-amber-500/20 hover:text-amber-100"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* Linked Test Files with Copyable Relative Paths */}
       <div className="border-b border-[#1f2837] bg-[#111722] px-3.5 py-2.5">
