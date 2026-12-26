@@ -20,6 +20,7 @@ import {
   InvalidWorkspaceError,
   WorkspaceNotFoundError,
 } from "./analyzer.js";
+import { handleExportRequest, parseExportRequestBody } from "./export-handler.js";
 import {
   buildSessionCookieHeader,
   extractSessionToken,
@@ -542,6 +543,31 @@ export async function startServer(options: StartServerOptions = {}): Promise<Ser
             throw error;
           }
         }
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/export") {
+        let rawBody: unknown;
+        try {
+          rawBody = await readJsonBody(req);
+        } catch (error) {
+          sendError(res, 400, error instanceof Error ? error.message : "Invalid request body.");
+          return;
+        }
+
+        const parsed = parseExportRequestBody(rawBody, activeAnalysis?.workspacePath);
+        if (!parsed.ok) {
+          sendError(res, 400, parsed.error);
+          return;
+        }
+
+        const result = handleExportRequest(activeAnalysis, parsed.value);
+        if (!result.ok) {
+          sendError(res, result.statusCode, result.error);
+          return;
+        }
+
+        sendJson(res, 200, result.payload);
         return;
       }
 
