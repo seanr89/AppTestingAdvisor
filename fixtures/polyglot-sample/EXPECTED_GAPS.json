@@ -1,0 +1,198 @@
+{
+  "schemaVersion": "1.0.0",
+  "fixture": "polyglot-sample",
+  "description": "Seeded polyglot workspace (Node/TypeScript + .NET C#) with intentional testing blind spots, 100%-covered complex controls, and excluded noise files.",
+  "reports": {
+    "nodeTs": {
+      "istanbulJson": "golden-reports/coverage-final.json",
+      "lcov": "golden-reports/lcov.info",
+      "baselineMetrics": {
+        "statementsPct": 68.08,
+        "branchesPct": 54.83,
+        "functionsPct": 66.66,
+        "linesPct": 68.08,
+        "linesCovered": 32,
+        "linesValid": 47,
+        "branchesCovered": 17,
+        "branchesValid": 31
+      }
+    },
+    "dotnet": {
+      "coberturaXml": "golden-reports/coverage.cobertura.xml",
+      "coverletJson": "golden-reports/coverage.json",
+      "baselineMetrics": {
+        "linesPct": 60.0,
+        "branchesPct": 67.64,
+        "linesCovered": 57,
+        "linesValid": 95,
+        "branchesCovered": 23,
+        "branchesValid": 34
+      }
+    }
+  },
+  "gaps": [
+    {
+      "id": "ts-payment-rejected-promise",
+      "ecosystem": "node-ts",
+      "file": "ts-app/src/payment-client.ts",
+      "symbol": "processPayment",
+      "lineRange": { "start": 18, "end": 22 },
+      "category": "untested-error-path",
+      "expectedInTopRisk": true,
+      "description": "Untested `.catch(...)` rejected-promise handler on `gateway.notify(receiptId)`."
+    },
+    {
+      "id": "ts-payment-catch-block",
+      "ecosystem": "node-ts",
+      "file": "ts-app/src/payment-client.ts",
+      "symbol": "processPayment",
+      "lineRange": { "start": 24, "end": 27 },
+      "category": "untested-error-path",
+      "expectedInTopRisk": true,
+      "description": "Untested `catch (error)` block around `gateway.charge(amountCents)`."
+    },
+    {
+      "id": "ts-discount-partial-nullish",
+      "ecosystem": "node-ts",
+      "file": "ts-app/src/discount-policy.ts",
+      "symbol": "calculateDiscount",
+      "lineRange": { "start": 10, "end": 10 },
+      "category": "untested-branch",
+      "expectedInTopRisk": true,
+      "description": "Partial nullish-coalescing (`??`) branch: fallback `0.05` is never executed (100% line coverage hides 50% branch coverage)."
+    },
+    {
+      "id": "ts-discount-partial-ternary",
+      "ecosystem": "node-ts",
+      "file": "ts-app/src/discount-policy.ts",
+      "symbol": "calculateDiscount",
+      "lineRange": { "start": 11, "end": 11 },
+      "category": "untested-branch",
+      "expectedInTopRisk": true,
+      "description": "Partial ternary (`?:`) branch: `isVip === true` arm (`20`) is never executed."
+    },
+    {
+      "id": "ts-admin-zero-coverage-route",
+      "ecosystem": "node-ts",
+      "file": "ts-app/src/admin-route.ts",
+      "symbol": "handlePurgeExpiredOrdersRoute",
+      "lineRange": { "start": 9, "end": 27 },
+      "category": "zero-coverage-export",
+      "expectedInTopRisk": true,
+      "description": "Zero-coverage exported route handler `/api/admin/orders/purge` with no test file."
+    },
+    {
+      "id": "ts-eligibility-boundary",
+      "ecosystem": "node-ts",
+      "file": "ts-app/src/eligibility.ts",
+      "symbol": "isEligible",
+      "lineRange": { "start": 6, "end": 8 },
+      "category": "boundary-risk",
+      "expectedInTopRisk": false,
+      "detectedBy": "mutation-testing",
+      "mutationOperator": "EqualityOperator (>= to >)",
+      "description": "100% line and branch coverage when tested only with `age = 25`; `age >= 18` mutated to `age > 18` survives."
+    },
+    {
+      "id": "dotnet-order-processor-catch",
+      "ecosystem": "dotnet",
+      "file": "dotnet-api/src/DotNetApi/OrderProcessor.cs",
+      "symbol": "OrderProcessor.ProcessAsync",
+      "lineRange": { "start": 43, "end": 46 },
+      "category": "untested-error-path",
+      "expectedInTopRisk": true,
+      "stateMachineClasses": [
+        "DotNetApi.OrderProcessor/<ProcessAsync>d__0",
+        "DotNetApi.OrderProcessor/<>c__DisplayClass0_0"
+      ],
+      "description": "Async method with untested `catch (InvalidOperationException)` block; requires state-machine demangling to attribute lines 43-46 back to `ProcessAsync`."
+    },
+    {
+      "id": "dotnet-discount-partial-nullish",
+      "ecosystem": "dotnet",
+      "file": "dotnet-api/src/DotNetApi/DiscountCalculator.cs",
+      "symbol": "DiscountCalculator.CalculateDiscount",
+      "lineRange": { "start": 13, "end": 13 },
+      "category": "untested-branch",
+      "expectedInTopRisk": true,
+      "description": "Partial null-coalescing (`??`) path on `tier ?? \"standard\"` (50% branch coverage; fallback never executed)."
+    },
+    {
+      "id": "dotnet-discount-partial-switch",
+      "ecosystem": "dotnet",
+      "file": "dotnet-api/src/DotNetApi/DiscountCalculator.cs",
+      "symbol": "DiscountCalculator.CalculateDiscount",
+      "lineRange": { "start": 14, "end": 20 },
+      "category": "untested-branch",
+      "expectedInTopRisk": true,
+      "description": "Partial C# `switch` expression: only `\"gold\"` arm is executed; `\"platinum\"`, `\"silver\"`, and `_` arms are uncovered (33.33% branch coverage on line 14)."
+    },
+    {
+      "id": "dotnet-orders-controller-zero-coverage",
+      "ecosystem": "dotnet",
+      "file": "dotnet-api/src/DotNetApi/OrdersController.cs",
+      "symbol": "OrdersController.ArchiveOrder",
+      "lineRange": { "start": 14, "end": 29 },
+      "category": "zero-coverage-export",
+      "expectedInTopRisk": true,
+      "description": "Zero-coverage public ASP.NET Core Controller endpoint `[HttpDelete(\"/api/orders/{orderId}\")]` with no test file."
+    },
+    {
+      "id": "dotnet-eligibility-boundary",
+      "ecosystem": "dotnet",
+      "file": "dotnet-api/src/DotNetApi/EligibilityService.cs",
+      "symbol": "EligibilityService.IsEligible",
+      "lineRange": { "start": 10, "end": 13 },
+      "category": "boundary-risk",
+      "expectedInTopRisk": false,
+      "detectedBy": "mutation-testing",
+      "mutationOperator": "EqualityOperator (>= to >)",
+      "description": "100% line and branch coverage when tested only with `age = 25`; `age >= 18` mutated to `age > 18` survives."
+    }
+  ],
+  "fullyCoveredControls": [
+    {
+      "ecosystem": "node-ts",
+      "file": "ts-app/src/pricing-engine.ts",
+      "symbol": "computeOrderTotal",
+      "lineRange": { "start": 8, "end": 47 },
+      "expectedSymbolRisk": 0,
+      "description": "100%-covered complex function (lines, statements, branches, functions all 100%)."
+    },
+    {
+      "ecosystem": "dotnet",
+      "file": "dotnet-api/src/DotNetApi/PricingEngine.cs",
+      "symbol": "PricingEngine.ComputeOrderTotal",
+      "lineRange": { "start": 12, "end": 46 },
+      "expectedSymbolRisk": 0,
+      "description": "100%-covered complex method (lines 100%, branches 100%)."
+    }
+  ],
+  "excludedNoiseFiles": [
+    {
+      "ecosystem": "node-ts",
+      "file": "ts-app/src/types.d.ts",
+      "reason": "TypeScript declaration file (*.d.ts)"
+    },
+    {
+      "ecosystem": "node-ts",
+      "file": "ts-app/src/index.ts",
+      "reason": "Barrel re-export file (index.ts)"
+    },
+    {
+      "ecosystem": "dotnet",
+      "file": "dotnet-api/src/DotNetApi/Migrations/Init.cs",
+      "reason": "Database migration file (Migrations/)"
+    },
+    {
+      "ecosystem": "dotnet",
+      "file": "dotnet-api/src/DotNetApi/Sample.Designer.cs",
+      "reason": "Auto-generated designer file (*.Designer.cs)"
+    },
+    {
+      "ecosystem": "dotnet",
+      "file": "dotnet-api/src/DotNetApi/Models/OrderDto.cs",
+      "reason": "Auto-property DTO record"
+    }
+  ]
+}
