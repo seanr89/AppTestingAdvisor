@@ -1,0 +1,83 @@
+import type { Ecosystem } from "@ata/shared";
+import { AlertTriangle, CheckCircle2, FileWarning } from "lucide-react";
+import { formatEcosystemLabel, getCoverageTone } from "../lib/coverage";
+
+export function EcosystemBadge({ ecosystem }: { ecosystem: Ecosystem }) {
+  const isNode = ecosystem === "node-ts";
+  return (
+    <span
+      className={
+        isNode
+          ? "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[11px] font-medium text-emerald-300"
+          : "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 font-mono text-[11px] font-medium text-violet-300"
+      }
+    >
+      <span
+        aria-hidden="true"
+        className={
+          isNode
+            ? "h-1.5 w-1.5 rounded-full bg-emerald-400"
+            : "h-1.5 w-1.5 rounded-sm bg-violet-400"
+        }
+      />
+      {formatEcosystemLabel(ecosystem)}
+    </span>
+  );
+}
+
+export function FreshnessPill({
+  staleFileCount,
+  reportCount,
+}: {
+  staleFileCount: number;
+  reportCount: number;
+}) {
+  if (reportCount === 0) {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-slate-600/50 bg-slate-800/70 px-2.5 py-0.5 text-xs font-medium text-slate-300">
+        <FileWarning className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+        No Reports
+      </span>
+    );
+  }
+
+  if (staleFileCount > 0) {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-200">
+        <AlertTriangle className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+        {staleFileCount} Stale {staleFileCount === 1 ? "File" : "Files"}
+      </span>
+    );
+  }
+
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-300">
+      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+      Reports Fresh
+    </span>
+  );
+}
+
+export function CoverageBar({ pct }: { pct: number }) {
+  const tone = getCoverageTone(pct);
+  const fillClass =
+    tone === "good" ? "bg-emerald-400" : tone === "warn" ? "bg-amber-400" : "bg-rose-400";
+  const clamped = Math.max(0, Math.min(100, pct));
+
+  return (
+    <div className="h-1.5 w-14 overflow-hidden rounded-full bg-slate-800" aria-hidden="true">
+      <div className={`h-full rounded-full ${fillClass}`} style={{ width: `${clamped}%` }} />
+    </div>
+  );
+}
+
+export function coverageTextClass(pct: number): string {
+  const tone = getCoverageTone(pct);
+  if (tone === "good") {
+    return "text-emerald-300";
+  }
+  if (tone === "warn") {
+    return "text-amber-300";
+  }
+  return "text-rose-300";
+}
