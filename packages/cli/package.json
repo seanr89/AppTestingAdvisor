@@ -1,0 +1,30 @@
+{
+  "name": "@ata/cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local CLI launcher (ata) for AppTestingAdvisor.",
+  "type": "module",
+  "bin": {
+    "ata": "./dist/cli.js"
+  },
+  "main": "./dist/cli.js",
+  "types": "./dist/cli.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/cli.d.ts",
+      "import": "./dist/cli.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b ../shared ../core ../adapter-node-ts ../adapter-dotnet ../server && tsc -p tsconfig.test.json --noEmit",
+    "test": "vitest run --root ../.. packages/cli/src"
+  },
+  "dependencies": {
+    "@ata/server": "workspace:*",
+    "@ata/shared": "workspace:*"
+  }
+}

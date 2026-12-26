@@ -1,0 +1,29 @@
+{
+  "name": "@ata/server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Localhost HTTP API server (127.0.0.1) with Host/Origin/token security and workspace analyzer pipeline for AppTestingAdvisor.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b ../shared ../core ../adapter-node-ts ../adapter-dotnet && tsc -p tsconfig.test.json --noEmit",
+    "test": "vitest run --root ../.. packages/server/src"
+  },
+  "dependencies": {
+    "@ata/adapter-dotnet": "workspace:*",
+    "@ata/adapter-node-ts": "workspace:*",
+    "@ata/core": "workspace:*",
+    "@ata/shared": "workspace:*"
+  }
+}

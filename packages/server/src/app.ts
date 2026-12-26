@@ -1,0 +1,710 @@
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import type {
+  DirectoryEntry,
+  DirectoryListing,
+  Ecosystem,
+  FileAnalysisRecord,
+  FileDetailResponse,
+  HealthResponse,
+  SourceLanguage,
+  WorkspaceAnalysis,
+  WorkspaceSelectRequest,
+} from "@ata/shared";
+import {
+  analyzeWorkspace,
+  filterWorkspaceAnalysisByDiff,
+  InvalidWorkspaceError,
+  WorkspaceNotFoundError,
+} from "./analyzer.js";
+import {
+  buildSessionCookieHeader,
+  extractSessionToken,
+  generateSessionToken,
+  hasRawPathTraversal,
+  resolveSafeStaticFilePath,
+  resolveSafeWorkspaceFilePath,
+  SESSION_TOKEN_QUERY_PARAM,
+  tokensEqual,
+  verifyRequestSecurity,
+} from "./security.js";
+import { WorkspaceStore } from "./workspace-store.js";
+
+export const SERVER_VERSION = "0.1.0";
+export const LOOPBACK_HOST = "127.0.0.1";
+const MAX_JSON_BODY_BYTES = 1024 * 1024;
+const MAX_SOURCE_FILE_BYTES = 5 * 1024 * 1024;
+
+const MIME_TYPES: Readonly<Record<string, string>> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".map": "application/json; charset=utf-8",
+};
+
+export interface StartServerOptions {
+  /** Must strictly be `"127.0.0.1"`. Defaults to `"127.0.0.1"`. */
+  host?: string;
+  /** Port to listen on (`0` picks an ephemeral port). Defaults to `4173`. */
+  port?: number;
+  /** Optional workspace directory to analyze immediately on startup. */
+  workspacePath?: string;
+  /** Optional coverage report paths/globs for the initial workspace analysis. */
+  reportPaths?: readonly string[];
+  /** Optional path to `@ata/ui` `dist/` directory for static SPA serving. */
+  staticDir?: string;
+  /** Override path to `workspaces.json` registry file. */
+  storePath?: string;
+  /** Optional fixed session token (auto-generated when omitted). */
+  token?: string;
+  /**
+   * When true, require the session token on non-health GET API endpoints as well as
+   * all mutating endpoints. Defaults to `false` (mutations always require the token).
+   */
+  requireTokenForApiReads?: boolean;
+}
+
+export interface ServerInstance {
+  server: http.Server;
+  host: typeof LOOPBACK_HOST;
+  port: number;
+  url: string;
+  bootstrapUrl: string;
+  token: string;
+  store: WorkspaceStore;
+  getActiveAnalysis(): WorkspaceAnalysis | null;
+  close(): Promise<void>;
+}
+
+function setSecurityHeaders(res: ServerResponse): void {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+}
+
+function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
+  setSecurityHeaders(res);
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Content-Length": Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+function sendError(res: ServerResponse, statusCode: number, error: string): void {
+  sendJson(res, statusCode, { error });
+}
+
+function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+
+    req.on("data", (chunk: Buffer) => {
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_JSON_BODY_BYTES) {
+        req.destroy();
+        reject(new Error("Request body exceeds maximum size."));
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8").trim();
+      if (raw.length === 0) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(new Error("Invalid JSON request body."));
+      }
+    });
+
+    req.on("error", reject);
+  });
+}
+
+function detectSourceLanguage(filePath: string): SourceLanguage {
+  const ext = path.extname(filePath).toLowerCase();
+  switch (ext) {
+    case ".ts":
+    case ".tsx":
+    case ".mts":
+    case ".cts":
+      return "typescript";
+    case ".js":
+    case ".jsx":
+    case ".mjs":
+    case ".cjs":
+      return "javascript";
+    case ".cs":
+      return "csharp";
+    case ".json":
+      return "json";
+    case ".xml":
+    case ".csproj":
+    case ".props":
+    case ".targets":
+      return "xml";
+    default:
+      return "text";
+  }
+}
+
+function shallowDetectEcosystems(dirPath: string): Ecosystem[] {
+  const ecosystems: Ecosystem[] = [];
+  let entries: string[];
+  try {
+    entries = readdirSync(dirPath);
+  } catch {
+    return ecosystems;
+  }
+
+  const hasNode = entries.some((name) => name === "package.json" || name === "tsconfig.json");
+  const hasDotNet = entries.some((name) => name.endsWith(".sln") || name.endsWith(".csproj"));
+  if (hasDotNet) {
+    ecosystems.push("dotnet");
+  }
+  if (hasNode) {
+    ecosystems.push("node-ts");
+  }
+  return ecosystems;
+}
+
+function listDirectoriesSafe(requestedDir?: string): DirectoryListing {
+  const targetDir =
+    requestedDir && requestedDir.trim().length > 0 ? path.resolve(requestedDir) : os.homedir();
+
+  let stats: import("node:fs").Stats;
+  try {
+    stats = statSync(targetDir);
+  } catch {
+    throw new WorkspaceNotFoundError(targetDir);
+  }
+  if (!stats.isDirectory()) {
+    throw new InvalidWorkspaceError(`Path is not a directory: ${targetDir}`);
+  }
+
+  const rawEntries = readdirSync(targetDir, { withFileTypes: true });
+  const entries: DirectoryEntry[] = [];
+
+  for (const entry of rawEntries) {
+    if (!entry.isDirectory()) {
+      continue;
+    }
+    if (entry.name.startsWith(".") || entry.name === "node_modules") {
+      continue;
+    }
+
+    const fullPath = path.join(targetDir, entry.name);
+    const detectedEcosystems = shallowDetectEcosystems(fullPath);
+    const isGitRepo = existsSync(path.join(fullPath, ".git"));
+
+    entries.push({
+      name: entry.name,
+      path: fullPath,
+      isDirectory: true,
+      ...(isGitRepo ? { isGitRepo: true } : {}),
+      ...(detectedEcosystems.length > 0 ? { detectedEcosystems } : {}),
+    });
+  }
+
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+
+  const parentDir = path.dirname(targetDir);
+  return {
+    currentPath: targetDir,
+    parentPath: parentDir === targetDir ? null : parentDir,
+    entries,
+  };
+}
+
+function isTruthyQuery(value: string | null): boolean {
+  return value === "true" || value === "1";
+}
+
+function filterAndSortFiles(
+  files: readonly FileAnalysisRecord[],
+  searchParams: URLSearchParams,
+): FileAnalysisRecord[] {
+  const diffOnly = isTruthyQuery(searchParams.get("diffOnly"));
+  const staleOnly = isTruthyQuery(searchParams.get("staleOnly"));
+  const ecosystem = searchParams.get("ecosystem");
+  const search = searchParams.get("search")?.trim().toLowerCase() ?? "";
+  const sortKey = searchParams.get("sort") ?? "risk";
+  const orderParam = searchParams.get("order");
+
+  let result = files.filter((file) => {
+    if (diffOnly && !file.inCurrentDiff) {
+      return false;
+    }
+    if (staleOnly && !file.isCoverageStale) {
+      return false;
+    }
+    if ((ecosystem === "node-ts" || ecosystem === "dotnet") && file.ecosystem !== ecosystem) {
+      return false;
+    }
+    if (search.length > 0 && !file.path.toLowerCase().includes(search)) {
+      return false;
+    }
+    return true;
+  });
+
+  const defaultOrder =
+    sortKey === "path" || sortKey === "lineCoverage" || sortKey === "branchCoverage"
+      ? "asc"
+      : "desc";
+  const dir =
+    (orderParam === "asc" || orderParam === "desc" ? orderParam : defaultOrder) === "asc" ? 1 : -1;
+
+  result = [...result].sort((a, b) => {
+    let cmp = 0;
+    switch (sortKey) {
+      case "path":
+        cmp = a.path.localeCompare(b.path);
+        break;
+      case "lineCoverage":
+        cmp = a.lineCoveragePct - b.lineCoveragePct;
+        break;
+      case "branchCoverage":
+        cmp = a.branchCoveragePct - b.branchCoveragePct;
+        break;
+      case "commits90d":
+        cmp = a.commits90d - b.commits90d;
+        break;
+      default:
+        cmp = a.riskScore - b.riskScore;
+        break;
+    }
+    if (cmp !== 0) {
+      return cmp * dir;
+    }
+    return a.path.localeCompare(b.path);
+  });
+
+  return result;
+}
+
+function injectTokenMeta(html: string, token: string): string {
+  const metaTag = `<meta name="ata-token" content="${token}">`;
+  if (html.includes("</head>")) {
+    return html.replace("</head>", `  ${metaTag}\n  </head>`);
+  }
+  return `${metaTag}\n${html}`;
+}
+
+function serveIndexHtml(
+  res: ServerResponse,
+  indexPath: string,
+  token: string,
+  options: { includeToken: boolean; setCookie: boolean },
+): void {
+  setSecurityHeaders(res);
+  let html = readFileSync(indexPath, "utf8");
+  if (options.includeToken) {
+    html = injectTokenMeta(html, token);
+  }
+  const headers: Record<string, string | number> = {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Content-Length": Buffer.byteLength(html),
+  };
+  if (options.setCookie) {
+    headers["Set-Cookie"] = buildSessionCookieHeader(token);
+  }
+  res.writeHead(200, headers);
+  res.end(html);
+}
+
+function handleFileDetail(
+  res: ServerResponse,
+  activeAnalysis: WorkspaceAnalysis | null,
+  rawRequestedPath: string,
+): void {
+  if (activeAnalysis === null) {
+    sendError(res, 404, "No active workspace selected.");
+    return;
+  }
+
+  const safePath = resolveSafeWorkspaceFilePath(activeAnalysis.workspacePath, rawRequestedPath);
+  if (!safePath.ok) {
+    sendError(res, safePath.reason === "traversal" ? 403 : 400, safePath.message);
+    return;
+  }
+
+  const fileRecord = activeAnalysis.files.find((f) => f.path === safePath.relativePosixPath);
+  if (fileRecord === undefined) {
+    sendError(
+      res,
+      404,
+      `File not found in active workspace analysis: ${safePath.relativePosixPath}`,
+    );
+    return;
+  }
+
+  let stats: import("node:fs").Stats;
+  try {
+    stats = statSync(safePath.absolutePath);
+  } catch {
+    sendError(res, 404, `File not found on disk: ${safePath.relativePosixPath}`);
+    return;
+  }
+  if (!stats.isFile()) {
+    sendError(res, 400, "Requested path is not a regular file.");
+    return;
+  }
+  if (stats.size > MAX_SOURCE_FILE_BYTES) {
+    sendError(res, 413, "Requested file exceeds maximum readable size.");
+    return;
+  }
+
+  const content = readFileSync(safePath.absolutePath, "utf8");
+  const payload: FileDetailResponse = {
+    file: fileRecord,
+    content,
+    language: detectSourceLanguage(fileRecord.path),
+  };
+  sendJson(res, 200, payload);
+}
+
+function parseWorkspaceSelectBody(raw: unknown): WorkspaceSelectRequest | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.path !== "string" || obj.path.trim().length === 0) {
+    return null;
+  }
+
+  const req: WorkspaceSelectRequest = {
+    path: obj.path.trim(),
+  };
+
+  if (typeof obj.diffOnly === "boolean") {
+    req.diffOnly = obj.diffOnly;
+  }
+  if (typeof obj.baseBranch === "string" && obj.baseBranch.trim().length > 0) {
+    req.baseBranch = obj.baseBranch.trim();
+  }
+  if (Array.isArray(obj.reportPaths)) {
+    const valid = obj.reportPaths.filter(
+      (item): item is string => typeof item === "string" && item.trim().length > 0,
+    );
+    req.reportPaths = valid;
+  }
+  if (Array.isArray(obj.pathMappings)) {
+    const valid = obj.pathMappings.filter(
+      (item): item is { from: string; to: string } =>
+        typeof item === "object" &&
+        item !== null &&
+        typeof (item as { from?: unknown }).from === "string" &&
+        typeof (item as { to?: unknown }).to === "string",
+    );
+    req.pathMappings = valid;
+  }
+
+  return req;
+}
+
+/**
+ * Starts the localhost AppTestingAdvisor HTTP server bound strictly to `127.0.0.1`.
+ */
+export async function startServer(options: StartServerOptions = {}): Promise<ServerInstance> {
+  const host = options.host ?? LOOPBACK_HOST;
+  if (host !== LOOPBACK_HOST) {
+    throw new Error(
+      `Refusing to bind non-loopback host "${host}". Server must bind to ${LOOPBACK_HOST}.`,
+    );
+  }
+
+  const requestedPort = options.port ?? 4173;
+  const token = options.token ?? generateSessionToken();
+  const requireTokenForApiReads = options.requireTokenForApiReads ?? false;
+  const store = new WorkspaceStore({ storePath: options.storePath });
+  const staticDir = options.staticDir ? path.resolve(options.staticDir) : undefined;
+
+  let activeAnalysis: WorkspaceAnalysis | null = null;
+  if (options.workspacePath) {
+    activeAnalysis = await analyzeWorkspace(options.workspacePath, {
+      reportPaths: options.reportPaths,
+    });
+    store.record({
+      path: activeAnalysis.workspacePath,
+      name: activeAnalysis.workspaceName,
+      ecosystems: activeAnalysis.ecosystems,
+    });
+  }
+
+  let boundPort = requestedPort;
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const rawUrl = req.url ?? "/";
+      const method = (req.method ?? "GET").toUpperCase();
+      const url = new URL(rawUrl, `http://${LOOPBACK_HOST}:${boundPort}`);
+      const pathname = url.pathname;
+      const isApiRoute = pathname === "/api" || pathname.startsWith("/api/");
+      const isHealthRoute = method === "GET" && pathname === "/api/health";
+      const isMutating = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
+
+      const security = verifyRequestSecurity(req, boundPort, token, {
+        requireToken: isMutating || (isApiRoute && !isHealthRoute && requireTokenForApiReads),
+      });
+      if (!security.allowed) {
+        sendError(res, security.statusCode ?? 403, security.error ?? "Forbidden.");
+        return;
+      }
+
+      // --- API routes ---
+      if (isHealthRoute) {
+        const health: HealthResponse & { status: "ok"; activeWorkspacePath?: string } = {
+          ok: true,
+          status: "ok",
+          version: SERVER_VERSION,
+          ...(activeAnalysis
+            ? {
+                workspacePath: activeAnalysis.workspacePath,
+                activeWorkspacePath: activeAnalysis.workspacePath,
+              }
+            : {}),
+        };
+        sendJson(res, 200, health);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/workspace") {
+        if (activeAnalysis === null) {
+          sendError(res, 404, "No active workspace selected.");
+          return;
+        }
+        const diffOnly = isTruthyQuery(url.searchParams.get("diffOnly"));
+        const payload = diffOnly ? filterWorkspaceAnalysisByDiff(activeAnalysis) : activeAnalysis;
+        sendJson(res, 200, payload);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/workspace/select") {
+        let rawBody: unknown;
+        try {
+          rawBody = await readJsonBody(req);
+        } catch (error) {
+          sendError(res, 400, error instanceof Error ? error.message : "Invalid request body.");
+          return;
+        }
+
+        const parsedBody = parseWorkspaceSelectBody(rawBody);
+        if (parsedBody === null) {
+          sendError(res, 400, "Invalid workspace select request: non-empty 'path' is required.");
+          return;
+        }
+
+        try {
+          const fullAnalysis = await analyzeWorkspace(parsedBody.path, {
+            reportPaths: parsedBody.reportPaths,
+            baseBranch: parsedBody.baseBranch,
+            pathMappings: parsedBody.pathMappings,
+          });
+          activeAnalysis = fullAnalysis;
+          store.record({
+            path: fullAnalysis.workspacePath,
+            name: fullAnalysis.workspaceName,
+            ecosystems: fullAnalysis.ecosystems,
+          });
+
+          const responsePayload = parsedBody.diffOnly
+            ? filterWorkspaceAnalysisByDiff(fullAnalysis)
+            : fullAnalysis;
+          sendJson(res, 200, responsePayload);
+        } catch (error) {
+          if (error instanceof WorkspaceNotFoundError) {
+            sendError(res, 404, error.message);
+          } else if (error instanceof InvalidWorkspaceError) {
+            sendError(res, 400, error.message);
+          } else {
+            throw error;
+          }
+        }
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/workspaces/recent") {
+        sendJson(res, 200, store.list());
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/fs/directories") {
+        const dirQuery = url.searchParams.get("path") ?? undefined;
+        try {
+          const listing = listDirectoriesSafe(dirQuery);
+          sendJson(res, 200, listing);
+        } catch (error) {
+          if (error instanceof WorkspaceNotFoundError) {
+            sendError(res, 404, error.message);
+          } else if (error instanceof InvalidWorkspaceError) {
+            sendError(res, 400, error.message);
+          } else {
+            throw error;
+          }
+        }
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/files") {
+        if (activeAnalysis === null) {
+          sendError(res, 404, "No active workspace selected.");
+          return;
+        }
+        const files = filterAndSortFiles(activeAnalysis.files, url.searchParams);
+        sendJson(res, 200, files);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/file") {
+        const filePath = url.searchParams.get("path") ?? "";
+        handleFileDetail(res, activeAnalysis, filePath);
+        return;
+      }
+
+      // Catch raw traversal attempts targeting `/api/files/...` before URL normalization.
+      if (method === "GET" && rawUrl.startsWith("/api/files/")) {
+        if (hasRawPathTraversal(rawUrl)) {
+          sendError(res, 403, "Requested path escapes the active workspace root.");
+          return;
+        }
+        const encoded = pathname.slice("/api/files/".length);
+        let decoded: string;
+        try {
+          decoded = decodeURIComponent(encoded);
+        } catch {
+          sendError(res, 400, "Malformed URI encoding in file path.");
+          return;
+        }
+        handleFileDetail(res, activeAnalysis, decoded);
+        return;
+      }
+
+      if (isApiRoute) {
+        sendError(res, 404, `API endpoint not found: ${method} ${pathname}`);
+        return;
+      }
+
+      // --- Static UI bundle & SPA fallback ---
+      if (staticDir && existsSync(staticDir) && (method === "GET" || method === "HEAD")) {
+        if (hasRawPathTraversal(rawUrl)) {
+          sendError(res, 403, "Forbidden.");
+          return;
+        }
+
+        const indexPath = path.join(staticDir, "index.html");
+        const queryToken = url.searchParams.get(SESSION_TOKEN_QUERY_PARAM) ?? undefined;
+        const hasValidQueryToken = tokensEqual(token, queryToken);
+        const hasValidCookieToken = tokensEqual(token, extractSessionToken(req));
+
+        if (pathname === "/" || pathname === "/index.html") {
+          if (existsSync(indexPath)) {
+            serveIndexHtml(res, indexPath, token, {
+              includeToken: hasValidQueryToken || hasValidCookieToken,
+              setCookie: hasValidQueryToken,
+            });
+            return;
+          }
+        }
+
+        const candidate = resolveSafeStaticFilePath(staticDir, pathname);
+        if (candidate !== null && existsSync(candidate)) {
+          const fileStats = statSync(candidate);
+          if (fileStats.isFile()) {
+            const ext = path.extname(candidate).toLowerCase();
+            const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
+            const content = readFileSync(candidate);
+            setSecurityHeaders(res);
+            res.writeHead(200, {
+              "Content-Type": contentType,
+              "Content-Length": content.length,
+              "Cache-Control": ext === ".html" ? "no-store" : "public, max-age=3600",
+            });
+            res.end(method === "HEAD" ? undefined : content);
+            return;
+          }
+        }
+
+        if (existsSync(indexPath)) {
+          serveIndexHtml(res, indexPath, token, {
+            includeToken: hasValidQueryToken || hasValidCookieToken,
+            setCookie: hasValidQueryToken,
+          });
+          return;
+        }
+      }
+
+      sendError(res, 404, "Not found.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Internal server error.";
+      if (!res.headersSent) {
+        sendError(res, 500, message);
+      } else {
+        res.end();
+      }
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    const onError = (error: Error): void => {
+      server.off("listening", onListening);
+      reject(error);
+    };
+    const onListening = (): void => {
+      server.off("error", onError);
+      resolve();
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(requestedPort, LOOPBACK_HOST);
+  });
+
+  const address = server.address() as AddressInfo;
+  boundPort = address.port;
+  const url = `http://${LOOPBACK_HOST}:${boundPort}`;
+  const bootstrapUrl = `${url}/?${SESSION_TOKEN_QUERY_PARAM}=${encodeURIComponent(token)}`;
+
+  const close = (): Promise<void> =>
+    new Promise((resolve, reject) => {
+      server.close((error) => {
+        if (error) {
+          reject(error);
+        } else {
+          resolve();
+        }
+      });
+    });
+
+  return {
+    server,
+    host: LOOPBACK_HOST,
+    port: boundPort,
+    url,
+    bootstrapUrl,
+    token,
+    store,
+    getActiveAnalysis: () => activeAnalysis,
+    close,
+  };
+}
