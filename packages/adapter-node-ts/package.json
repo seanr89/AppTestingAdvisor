@@ -1,0 +1,27 @@
+{
+  "name": "@ata/adapter-node-ts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Node.js/TypeScript coverage report parsers (Istanbul JSON, LCOV, Cobertura XML) and resolver for AppTestingAdvisor.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b ../shared ../core && tsc -p tsconfig.test.json --noEmit",
+    "test": "vitest run --root ../.. packages/adapter-node-ts/src"
+  },
+  "dependencies": {
+    "@ata/core": "workspace:*",
+    "@ata/shared": "workspace:*"
+  }
+}
