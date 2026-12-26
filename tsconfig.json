@@ -14,6 +14,7 @@
     { "path": "./packages/adapter-node-ts" },
     { "path": "./packages/adapter-dotnet" },
     { "path": "./packages/server" },
-    { "path": "./packages/cli" }
+    { "path": "./packages/cli" },
+    { "path": "./packages/ui" }
   ]
 }

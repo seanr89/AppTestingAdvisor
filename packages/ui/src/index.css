@@ -1,0 +1,99 @@
+@import "tailwindcss";
+
+:root {
+  --font-sans:
+    "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono:
+    "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --color-canvas: #0b0e14;
+  --color-surface: #111620;
+  --color-surface-elevated: #161c28;
+  --color-surface-hover: #1b2231;
+  --color-border-subtle: #1f2837;
+  --color-border-strong: #2e3b50;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: var(--color-canvas);
+    color: #e5e7eb;
+    font-family: var(--font-sans);
+    color-scheme: dark;
+  }
+
+  * {
+    border-color: var(--color-border-subtle);
+  }
+}
+
+/* Crisp dark scrollbars matching VS Code / Linear aesthetic */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #273244;
+  border: 2px solid transparent;
+  background-clip: content-box;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3a4a63;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.code-line-flash {
+  animation: ata-line-flash 1.1s ease-out;
+}
+
+@keyframes ata-line-flash {
+  0% {
+    background-color: rgba(56, 189, 248, 0.24);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+/* Syntax token palette tuned for dark canvas (#0b0e14 / #0f141d) */
+.tok-keyword {
+  color: #c084fc;
+}
+.tok-type {
+  color: #67e8f9;
+}
+.tok-string {
+  color: #86efac;
+}
+.tok-number {
+  color: #fdba74;
+}
+.tok-comment {
+  color: #64748b;
+  font-style: italic;
+}
+.tok-function {
+  color: #93c5fd;
+}
+.tok-operator {
+  color: #94a3b8;
+}
+.tok-attribute {
+  color: #f9a8d4;
+}
+.tok-property {
+  color: #cbd5e1;
+}
+.tok-plain {
+  color: #e2e8f0;
+}

@@ -1,0 +1,152 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  HttpTransportClient,
+  readBootstrapToken,
+  SESSION_TOKEN_HEADER,
+  type TransportError,
+} from "./http-client";
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+afterEach(() => {
+  document.head.innerHTML = "";
+  window.history.replaceState({}, "", "/");
+});
+
+describe("readBootstrapToken", () => {
+  it("reads token from meta[name=ata-token] before query string", () => {
+    const meta = document.createElement("meta");
+    meta.name = "ata-token";
+    meta.content = "meta-secret-123";
+    document.head.appendChild(meta);
+    window.history.replaceState({}, "", "/?token=query-secret-456");
+
+    expect(readBootstrapToken(document, window.location)).toBe("meta-secret-123");
+  });
+
+  it("falls back to ?token= query parameter when meta tag is absent", () => {
+    window.history.replaceState({}, "", "/?token=query-only-789");
+    expect(readBootstrapToken(document, window.location)).toBe("query-only-789");
+  });
+
+  it("returns null when no bootstrap token is present", () => {
+    expect(readBootstrapToken(document, window.location)).toBeNull();
+  });
+});
+
+describe("HttpTransportClient", () => {
+  it("attaches X-ATA-Token header on mutating selectWorkspace requests using meta token", async () => {
+    const meta = document.createElement("meta");
+    meta.name = "ata-token";
+    meta.content = "session-token-abc";
+    document.head.appendChild(meta);
+
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({
+        schemaVersion: "1.0.0",
+        workspacePath: "/repo",
+        workspaceName: "repo",
+        analyzedAt: "2026-12-26T00:00:00.000Z",
+        isGitRepo: true,
+        ecosystems: ["node-ts"],
+        reports: [],
+        summary: {
+          totalFiles: 0,
+          excludedFiles: 0,
+          staleFileCount: 0,
+          diffFileCount: 0,
+          totalLines: 0,
+          coveredLines: 0,
+          lineCoveragePct: 0,
+          totalBranches: 0,
+          coveredBranches: 0,
+          branchCoveragePct: 0,
+          highRiskSymbolCount: 0,
+          untestedErrorPathCount: 0,
+          zeroCoverageExportCount: 0,
+          survivingMutantCount: 0,
+          totalAdvisories: 0,
+          ecosystems: ["node-ts"],
+        },
+        files: [],
+        warnings: [],
+      }),
+    );
+
+    const client = new HttpTransportClient({ fetchFn: fetchMock });
+    await client.selectWorkspace({ path: "/repo" });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toBe("/api/workspace/select");
+    expect(init?.method).toBe("POST");
+    const headers = init?.headers as Record<string, string> | undefined;
+    expect(headers?.[SESSION_TOKEN_HEADER]).toBe("session-token-abc");
+    expect(init?.body).toBe(JSON.stringify({ path: "/repo" }));
+  });
+
+  it("encodes query parameters cleanly for getFileDetail, listDirectories, and getAnalysis", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(() => Promise.resolve(jsonResponse({ ok: true })));
+
+    const client = new HttpTransportClient({
+      baseUrl: "http://127.0.0.1:4173",
+      token: "explicit-tok",
+      fetchFn: fetchMock,
+    });
+
+    await client.listDirectories({ path: "/tmp/my repos" });
+    await client.getAnalysis("/repo", { diffOnly: true });
+    await client.getFileDetail("/repo", "src/auth/token service.ts");
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      "http://127.0.0.1:4173/api/fs/directories?path=%2Ftmp%2Fmy+repos",
+    );
+    expect(fetchMock.mock.calls[1]?.[0]).toBe("http://127.0.0.1:4173/api/workspace?diffOnly=true");
+    expect(fetchMock.mock.calls[2]?.[0]).toBe(
+      "http://127.0.0.1:4173/api/file?path=src%2Fauth%2Ftoken+service.ts",
+    );
+  });
+
+  it("throws TransportError with parsed server error message and HTTP status", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(jsonResponse({ error: "No active workspace selected." }, 404));
+
+    const client = new HttpTransportClient({ fetchFn: fetchMock });
+
+    await expect(client.getAnalysis("")).rejects.toMatchObject({
+      name: "TransportError",
+      status: 404,
+      message: "No active workspace selected.",
+    } satisfies Partial<TransportError>);
+  });
+
+  it("attaches X-ATA-Token header on startCoverageRun and exportArtifact mutations", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(() => Promise.resolve(jsonResponse({ ok: true })));
+
+    const client = new HttpTransportClient({
+      token: "mut-tok-99",
+      fetchFn: fetchMock,
+    });
+
+    await client.startCoverageRun({ workspacePath: "/repo", ecosystem: "node-ts" });
+    await client.exportArtifact({ workspacePath: "/repo", format: "markdown" });
+
+    for (const call of fetchMock.mock.calls) {
+      const init = call[1];
+      expect(init?.method).toBe("POST");
+      const headers = init?.headers as Record<string, string> | undefined;
+      expect(headers?.[SESSION_TOKEN_HEADER]).toBe("mut-tok-99");
+    }
+  });
+});
