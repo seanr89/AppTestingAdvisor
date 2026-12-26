@@ -21,6 +21,15 @@ importers:
         specifier: ^3.2.7
         version: 3.2.7(@types/node@24.19.5)
 
+  packages/adapter-dotnet:
+    dependencies:
+      '@ata/core':
+        specifier: workspace:*
+        version: link:../core
+      '@ata/shared':
+        specifier: workspace:*
+        version: link:../shared
+
   packages/adapter-node-ts:
     dependencies:
       '@ata/core':
