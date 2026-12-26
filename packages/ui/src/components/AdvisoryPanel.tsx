@@ -1,0 +1,289 @@
+import type { AdvisoryItem, FileAnalysisRecord } from "@ata/shared";
+import {
+  Check,
+  CheckCircle2,
+  ClipboardCopy,
+  Copy,
+  Download,
+  FlaskConical,
+  ShieldAlert,
+  Sparkles,
+  Zap,
+} from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatLineRange, getSeverityPillClass, groupAdvisoriesByCategory } from "../lib/risk";
+
+export interface AdvisoryPanelProps {
+  file: FileAnalysisRecord;
+  activeRange?: { startLine: number; endLine: number } | null;
+  onSelectAdvisory: (advisory: AdvisoryItem) => void;
+  /**
+   * Action bar slot rendered at the top of the Advisory Panel.
+   * Ready for T15 (Export Checklist / Copy Agent Prompt) and T17 (Run Mutation Audit).
+   */
+  headerActions?: ReactNode;
+}
+
+function DefaultActionBarSlot() {
+  return (
+    <div
+      data-testid="advisory-action-bar"
+      className="flex flex-wrap items-center gap-1.5 border-b border-[#1f2837] bg-[#0e131c] px-3 py-2"
+    >
+      <button
+        type="button"
+        disabled
+        title="Export Review Checklist (Markdown) — available in T15"
+        className="inline-flex items-center gap-1 rounded border border-[#232e40] bg-[#141a25] px-2 py-1 text-[10.5px] font-medium text-slate-400 opacity-65 disabled:cursor-not-allowed"
+      >
+        <Download className="h-3 w-3" aria-hidden="true" />
+        Export Checklist
+      </button>
+      <button
+        type="button"
+        disabled
+        title="Copy Targeted Coding Agent Prompt — available in T15"
+        className="inline-flex items-center gap-1 rounded border border-[#232e40] bg-[#141a25] px-2 py-1 text-[10.5px] font-medium text-slate-400 opacity-65 disabled:cursor-not-allowed"
+      >
+        <ClipboardCopy className="h-3 w-3" aria-hidden="true" />
+        Copy Agent Prompt
+      </button>
+      <button
+        type="button"
+        disabled
+        title="Run single-file Stryker mutation audit — available in T17"
+        className="inline-flex items-center gap-1 rounded border border-[#232e40] bg-[#141a25] px-2 py-1 text-[10.5px] font-medium text-slate-400 opacity-65 disabled:cursor-not-allowed"
+      >
+        <Zap className="h-3 w-3" aria-hidden="true" />
+        Run Mutation Audit
+      </button>
+    </div>
+  );
+}
+
+export function AdvisoryPanel({
+  file,
+  activeRange = null,
+  onSelectAdvisory,
+  headerActions,
+}: AdvisoryPanelProps) {
+  const [copiedPath, setCopiedPath] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyPath = useCallback(async (testPath: string) => {
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(testPath);
+      }
+    } catch {
+      // Clipboard API may be unavailable or denied in headless environments; still flash feedback safely.
+    }
+    setCopiedPath(testPath);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedPath((prev) => (prev === testPath ? null : prev));
+    }, 1500);
+  }, []);
+
+  const groups = useMemo(() => groupAdvisoriesByCategory(file.advisories), [file.advisories]);
+  const isCleanControl = file.riskScore === 0 && file.advisories.length === 0;
+
+  return (
+    <section
+      aria-label="Grouped advisory panel"
+      data-testid="advisory-panel"
+      className="flex shrink-0 flex-col overflow-hidden rounded-lg border border-[#1f2837] bg-[#141a25]"
+    >
+      {/* Header */}
+      <div className="flex items-center justify-between gap-2 border-b border-[#1f2837] px-3.5 py-2.5">
+        <h3 className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-slate-300 uppercase">
+          <Sparkles className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+          Advisory Panel
+        </h3>
+        <span
+          className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium ${
+            file.advisories.length > 0
+              ? "border-amber-500/40 bg-amber-500/12 text-amber-200"
+              : "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+          }`}
+        >
+          {file.advisories.length} {file.advisories.length === 1 ? "item" : "items"}
+        </span>
+      </div>
+
+      {/* Action Bar Slot (T15 Export/Prompt + T17 Mutation Audit) */}
+      {headerActions ? (
+        <div
+          data-testid="advisory-action-bar"
+          className="border-b border-[#1f2837] bg-[#0e131c] px-3 py-2"
+        >
+          {headerActions}
+        </div>
+      ) : (
+        <DefaultActionBarSlot />
+      )}
+
+      {/* Linked Test Files with Copyable Relative Paths */}
+      <div className="border-b border-[#1f2837] bg-[#111722] px-3.5 py-2.5">
+        <div className="flex items-center justify-between">
+          <h4 className="inline-flex items-center gap-1.5 text-[10.5px] font-semibold tracking-wider text-slate-400 uppercase">
+            <FlaskConical className="h-3 w-3 text-sky-400" aria-hidden="true" />
+            Linked Test Files
+          </h4>
+          <span className="font-mono text-[10px] text-slate-500">
+            {file.linkedTestFiles.length}
+          </span>
+        </div>
+
+        {file.linkedTestFiles.length === 0 ? (
+          <p className="mt-1.5 text-[11px] text-slate-500">
+            No matching test files detected for this source file.
+          </p>
+        ) : (
+          <ul className="mt-2 space-y-1">
+            {file.linkedTestFiles.map((testPath) => {
+              const isCopied = copiedPath === testPath;
+              return (
+                <li
+                  key={testPath}
+                  className="flex items-center gap-1.5 rounded border border-[#232e40] bg-[#0e131c] px-2 py-1"
+                >
+                  <span
+                    className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-slate-200"
+                    title={testPath}
+                  >
+                    {testPath}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyPath(testPath)}
+                    aria-label={isCopied ? `Copied ${testPath}` : `Copy path ${testPath}`}
+                    title={isCopied ? "Copied!" : "Copy relative path"}
+                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-400 transition hover:bg-slate-800 hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                  >
+                    {isCopied ? (
+                      <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                    ) : (
+                      <Copy className="h-3 w-3" aria-hidden="true" />
+                    )}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      {/* Grouped Advisory Checklist */}
+      <div className="p-3.5">
+        {isCleanControl ? (
+          <div
+            data-testid="advisory-empty-state"
+            className="flex flex-col items-center gap-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/[0.06] px-4 py-6 text-center"
+          >
+            <CheckCircle2 className="h-5 w-5 text-emerald-400" aria-hidden="true" />
+            <div className="text-xs font-semibold text-emerald-200">No testing gaps detected</div>
+            <p className="text-[11px] text-emerald-200/75">
+              100% covered control — risk score is 0.0 with no actionable advisories.
+            </p>
+          </div>
+        ) : file.advisories.length === 0 ? (
+          <div
+            data-testid="advisory-empty-state"
+            className="flex flex-col items-center gap-1.5 rounded-lg border border-[#232e40] bg-[#0e131c] px-4 py-5 text-center"
+          >
+            <ShieldAlert className="h-4 w-4 text-slate-500" aria-hidden="true" />
+            <div className="text-xs font-medium text-slate-300">No advisories generated</div>
+            <p className="text-[11px] text-slate-500">
+              Deterministic AST rules produced no findings for this file.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {groups.map((group) => (
+              <div
+                key={group.meta.category}
+                data-testid={`advisory-group-${group.meta.category}`}
+                className="space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${group.meta.pillClass}`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`h-1.5 w-1.5 rounded-full ${group.meta.dotClass}`}
+                    />
+                    {group.meta.label}
+                  </span>
+                  <span className="font-mono text-[10px] text-slate-500">{group.items.length}</span>
+                </div>
+
+                <ul className="space-y-2">
+                  {group.items.map((advisory) => {
+                    const isActive =
+                      activeRange !== null &&
+                      activeRange.startLine === advisory.startLine &&
+                      activeRange.endLine === advisory.endLine;
+                    const rangeLabel = formatLineRange(advisory.startLine, advisory.endLine);
+
+                    return (
+                      <li key={advisory.id}>
+                        <button
+                          type="button"
+                          onClick={() => onSelectAdvisory(advisory)}
+                          aria-label={`Jump to ${rangeLabel}: ${advisory.title}`}
+                          className={`flex w-full flex-col gap-1.5 rounded-md border p-2.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                            isActive
+                              ? "border-sky-400/60 bg-sky-500/12 shadow-sm shadow-sky-900/30"
+                              : "border-[#232e40] bg-[#0e131c] hover:border-[#34445c] hover:bg-[#151d2b]"
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded border border-slate-700/80 bg-slate-900/80 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-300">
+                              {rangeLabel}
+                            </span>
+                            <span
+                              className={`rounded border px-1.5 py-0.5 text-[9.5px] font-semibold tracking-wide uppercase ${getSeverityPillClass(
+                                advisory.severity,
+                              )}`}
+                            >
+                              {advisory.severity}
+                            </span>
+                            {advisory.symbolName ? (
+                              <span className="truncate font-mono text-[10px] text-slate-400">
+                                {advisory.symbolName}
+                              </span>
+                            ) : null}
+                          </div>
+
+                          <div className="text-[11.5px] font-medium leading-snug text-slate-100">
+                            {advisory.title}
+                          </div>
+
+                          <p className="text-[11px] leading-relaxed text-slate-400">
+                            {advisory.remediationHint}
+                          </p>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

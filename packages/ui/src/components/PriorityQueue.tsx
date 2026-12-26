@@ -1,4 +1,4 @@
-import type { Ecosystem, FileAnalysisRecord } from "@ata/shared";
+import type { AdvisoryCategory, Ecosystem, FileAnalysisRecord, SymbolRecord } from "@ata/shared";
 import {
   type ColumnDef,
   flexRender,
@@ -17,25 +17,31 @@ import {
   Search,
   X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { formatPercent, getUncoveredBranchCount, splitPathDirAndName } from "../lib/coverage";
 import {
-  formatPercent,
-  formatScore,
-  getUncoveredBranchCount,
-  splitPathDirAndName,
-} from "../lib/coverage";
+  getAdvisoryCategoryMeta,
+  getFileMaxComplexity,
+  getHighestRiskSymbol,
+  getTopAdvisoryCategory,
+} from "../lib/risk";
 import { CoverageBar, coverageTextClass, EcosystemBadge } from "./Badges";
+import { RiskBreakdownPopover } from "./RiskBreakdownPopover";
 
 export type EcosystemFilter = "all" | Ecosystem;
 
 export interface PriorityQueueRow extends FileAnalysisRecord {
   uncoveredBranches: number;
+  maxComplexity: number | null;
+  topCategory: AdvisoryCategory | null;
+  highestRiskSymbol: SymbolRecord | null;
 }
 
 export interface PriorityQueueProps {
   files: readonly FileAnalysisRecord[];
   ecosystems: readonly Ecosystem[];
   selectedFilePath: string | null;
+  diffOnly?: boolean;
   onSelectFile: (filePath: string) => void;
 }
 
@@ -64,6 +70,9 @@ export function filterPriorityQueueRows(
     .map((file) => ({
       ...file,
       uncoveredBranches: getUncoveredBranchCount(file),
+      maxComplexity: getFileMaxComplexity(file),
+      topCategory: getTopAdvisoryCategory(file),
+      highestRiskSymbol: getHighestRiskSymbol(file.symbols),
     }));
 }
 
@@ -81,22 +90,32 @@ export function PriorityQueue({
   files,
   ecosystems,
   selectedFilePath,
+  diffOnly = false,
   onSelectFile,
 }: PriorityQueueProps) {
   const [ecosystemFilter, setEcosystemFilter] = useState<EcosystemFilter>("all");
   const [search, setSearch] = useState("");
   const [staleOnly, setStaleOnly] = useState(false);
 
-  const hasAnyRiskScores = useMemo(() => files.some((file) => file.riskScore > 0), [files]);
   const staleCount = useMemo(() => files.filter((file) => file.isCoverageStale).length, [files]);
 
-  const [sorting, setSorting] = useState<SortingState>(() =>
-    hasAnyRiskScores
-      ? [{ id: "riskScore", desc: true }]
-      : [
-          { id: "uncoveredBranches", desc: true },
-          { id: "branchCoveragePct", desc: false },
-        ],
+  // Always sort by riskScore descending by default, tie-breaking deterministically by path ascending.
+  const [sorting, setSorting] = useState<SortingState>([
+    { id: "riskScore", desc: true },
+    { id: "path", desc: false },
+  ]);
+
+  const handleSortingChange = useCallback(
+    (updater: SortingState | ((prev: SortingState) => SortingState)) => {
+      setSorting((prev) => {
+        const next = typeof updater === "function" ? updater(prev) : updater;
+        if (next.length === 1 && next[0]?.id === "riskScore") {
+          return [next[0], { id: "path", desc: false }];
+        }
+        return next;
+      });
+    },
+    [],
   );
 
   const rows = useMemo(
@@ -119,21 +138,26 @@ export function PriorityQueue({
           const { dir, name } = splitPathDirAndName(file.path);
           return (
             <div className="flex min-w-0 items-center gap-2">
-              <div className="min-w-0 truncate font-mono text-xs">
+              <div className="min-w-0 truncate font-mono text-xs" title={file.path}>
                 {dir ? <span className="text-slate-500">{dir}</span> : null}
                 <span className="font-medium text-slate-100">{name}</span>
               </div>
               {file.isCoverageStale ? (
                 <span
+                  data-testid="row-stale-badge"
                   title="Source file was modified after the coverage report was generated"
-                  className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-200"
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-400/55 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-100"
                 >
                   <AlertTriangle className="h-2.5 w-2.5 text-amber-400" aria-hidden="true" />
                   Stale
                 </span>
               ) : null}
               {file.inCurrentDiff ? (
-                <span className="inline-flex shrink-0 items-center rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-300">
+                <span
+                  data-testid="row-diff-badge"
+                  title="Modified in current Git diff"
+                  className="inline-flex shrink-0 items-center rounded border border-sky-400/45 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-200"
+                >
                   Diff
                 </span>
               ) : null}
@@ -145,6 +169,66 @@ export function PriorityQueue({
         accessorKey: "ecosystem",
         header: "Ecosystem",
         cell: ({ getValue }) => <EcosystemBadge ecosystem={getValue<Ecosystem>()} />,
+      },
+      {
+        accessorKey: "topCategory",
+        header: "Top Advisory",
+        sortUndefined: "last",
+        sortingFn: (rowA, rowB) => {
+          const catA = rowA.original.topCategory;
+          const catB = rowB.original.topCategory;
+          if (!catA && !catB) {
+            return 0;
+          }
+          if (!catA) {
+            return 1;
+          }
+          if (!catB) {
+            return -1;
+          }
+          return getAdvisoryCategoryMeta(catA).priority - getAdvisoryCategoryMeta(catB).priority;
+        },
+        cell: ({ row }) => {
+          const cat = row.original.topCategory;
+          if (!cat) {
+            return <span className="font-mono text-xs text-slate-500">—</span>;
+          }
+          const meta = getAdvisoryCategoryMeta(cat);
+          return (
+            <span
+              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-medium ${meta.pillClass}`}
+              title={meta.label}
+            >
+              <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`} />
+              {meta.shortLabel}
+            </span>
+          );
+        },
+      },
+      {
+        accessorKey: "maxComplexity",
+        header: "Max CC",
+        sortUndefined: "last",
+        cell: ({ row }) => {
+          const cc = row.original.maxComplexity;
+          if (cc === null) {
+            return <span className="font-mono text-xs text-slate-500">—</span>;
+          }
+          const toneClass =
+            cc >= 10
+              ? "text-rose-300 font-semibold"
+              : cc >= 6
+                ? "text-amber-300 font-medium"
+                : "text-slate-200";
+          return (
+            <span
+              title={`Maximum cyclomatic complexity: ${cc}`}
+              className={`font-mono text-xs ${toneClass}`}
+            >
+              {cc}
+            </span>
+          );
+        },
       },
       {
         accessorKey: "lineCoveragePct",
@@ -182,33 +266,15 @@ export function PriorityQueue({
         },
       },
       {
-        accessorKey: "uncoveredBranches",
-        header: "Uncov. Branches",
-        cell: ({ row }) => {
-          const count = row.original.uncoveredBranches;
-          const total = row.original.totalBranches;
-          if (total === 0) {
-            return <span className="font-mono text-xs text-slate-500">0</span>;
-          }
-          return (
-            <span
-              className={`font-mono text-xs font-medium ${
-                count > 0 ? "text-amber-300" : "text-emerald-400"
-              }`}
-            >
-              {count}
-              <span className="font-normal text-slate-500"> / {total}</span>
-            </span>
-          );
-        },
-      },
-      {
         accessorKey: "commits90d",
-        header: "Git Churn",
+        header: "Churn (90d)",
         cell: ({ getValue }) => {
           const commits = getValue<number>();
           return (
-            <span className="inline-flex items-center justify-end gap-1 font-mono text-xs text-slate-300">
+            <span
+              title={`${commits} git commit${commits === 1 ? "" : "s"} in the last 90 days`}
+              className="inline-flex items-center justify-end gap-1 font-mono text-xs text-slate-300"
+            >
               <GitCommitHorizontal className="h-3 w-3 text-slate-500" aria-hidden="true" />
               {commits}
             </span>
@@ -219,22 +285,18 @@ export function PriorityQueue({
         accessorKey: "riskScore",
         header: "Risk Score",
         cell: ({ row }) => {
-          const score = row.original.riskScore;
-          const badgeClass =
-            score >= 15
-              ? "border-rose-500/40 bg-rose-500/15 text-rose-200"
-              : score >= 5
-                ? "border-amber-500/40 bg-amber-500/10 text-amber-200"
-                : score > 0
-                  ? "border-sky-500/30 bg-sky-500/10 text-sky-200"
-                  : "border-slate-700/60 bg-slate-800/40 text-slate-400";
+          const file = row.original;
+          const topSym = file.highestRiskSymbol;
+          const { name } = splitPathDirAndName(file.path);
           return (
             <div className="flex items-center justify-end gap-1.5">
-              <span
-                className={`inline-flex min-w-[3.25rem] justify-center rounded border px-1.5 py-0.5 font-mono text-xs font-medium ${badgeClass}`}
-              >
-                {formatScore(score)}
-              </span>
+              <RiskBreakdownPopover
+                score={file.riskScore}
+                breakdown={topSym?.riskBreakdown ?? null}
+                subjectLabel={topSym ? topSym.name : name}
+                subjectHint={topSym ? `Top-risk symbol in ${name}` : "File-level risk score"}
+                ariaLabel={`Risk score ${file.riskScore.toFixed(1)} for ${name}. View factor breakdown.`}
+              />
               <ChevronRight className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
             </div>
           );
@@ -248,7 +310,7 @@ export function PriorityQueue({
     data: rows,
     columns,
     state: { sorting },
-    onSortingChange: setSorting,
+    onSortingChange: handleSortingChange,
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
   });
@@ -263,9 +325,9 @@ export function PriorityQueue({
   ];
 
   const isNumericColumn = (id: string) =>
+    id === "maxComplexity" ||
     id === "lineCoveragePct" ||
     id === "branchCoveragePct" ||
-    id === "uncoveredBranches" ||
     id === "commits90d" ||
     id === "riskScore";
 
@@ -280,6 +342,11 @@ export function PriorityQueue({
           <h2 className="mr-1 text-xs font-semibold tracking-wider text-slate-300 uppercase">
             Priority Queue
           </h2>
+          {diffOnly ? (
+            <span className="inline-flex items-center rounded-full border border-sky-400/45 bg-sky-500/15 px-2 py-0.5 font-mono text-[10px] font-medium text-sky-200">
+              Git Diff Only
+            </span>
+          ) : null}
           <fieldset
             className="flex items-center gap-1 border-0 p-0"
             aria-label="Filter by ecosystem"
@@ -350,7 +417,7 @@ export function PriorityQueue({
 
       {/* Table */}
       <div className="min-h-0 flex-1 overflow-auto">
-        <table className="w-full min-w-[780px] border-collapse text-left">
+        <table className="w-full min-w-[980px] border-collapse text-left">
           <thead className="sticky top-0 z-10 border-b border-[#1f2837] bg-[#0e131c]">
             {table.getHeaderGroups().map((headerGroup) => (
               <tr key={headerGroup.id}>
@@ -364,7 +431,7 @@ export function PriorityQueue({
                       aria-sort={
                         sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : "none"
                       }
-                      className={`px-4 py-2.5 text-[11px] font-semibold tracking-wider text-slate-400 uppercase ${
+                      className={`px-3.5 py-2.5 text-[11px] font-semibold tracking-wider text-slate-400 uppercase ${
                         alignRight ? "text-right" : "text-left"
                       }`}
                     >
@@ -393,25 +460,37 @@ export function PriorityQueue({
                   colSpan={columns.length}
                   className="px-4 py-12 text-center text-xs text-slate-400"
                 >
-                  No files match the current filters.
+                  {diffOnly && files.length === 0
+                    ? "No modified files detected in the current Git diff."
+                    : "No files match the current filters."}
                 </td>
               </tr>
             ) : (
               table.getRowModel().rows.map((row) => {
-                const isSelected = row.original.path === selectedFilePath;
+                const file = row.original;
+                const isSelected = file.path === selectedFilePath;
                 return (
                   <tr
                     key={row.id}
                     tabIndex={0}
-                    onClick={() => onSelectFile(row.original.path)}
+                    data-stale={file.isCoverageStale ? "true" : undefined}
+                    onClick={() => onSelectFile(file.path)}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" || event.key === " ") {
                         event.preventDefault();
-                        onSelectFile(row.original.path);
+                        onSelectFile(file.path);
                       }
                     }}
                     className={`cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400 ${
-                      isSelected ? "bg-sky-500/10" : "hover:bg-[#171e2b]"
+                      file.isCoverageStale
+                        ? "border-l-2 border-l-amber-400/80"
+                        : "border-l-2 border-l-transparent"
+                    } ${
+                      isSelected
+                        ? "bg-sky-500/10"
+                        : file.isCoverageStale
+                          ? "bg-amber-500/[0.03] hover:bg-amber-500/[0.07]"
+                          : "hover:bg-[#171e2b]"
                     }`}
                   >
                     {row.getVisibleCells().map((cell) => {
@@ -419,9 +498,9 @@ export function PriorityQueue({
                       return (
                         <td
                           key={cell.id}
-                          className={`px-4 py-2.5 align-middle ${
+                          className={`px-3.5 py-2.5 align-middle ${
                             alignRight ? "text-right" : "text-left"
-                          } ${cell.column.id === "path" ? "max-w-[360px]" : "whitespace-nowrap"}`}
+                          } ${cell.column.id === "path" ? "max-w-[340px]" : "whitespace-nowrap"}`}
                         >
                           {flexRender(cell.column.columnDef.cell, cell.getContext())}
                         </td>
@@ -441,7 +520,9 @@ export function PriorityQueue({
           Showing <span className="font-mono text-slate-300">{rows.length}</span> of{" "}
           <span className="font-mono text-slate-300">{files.length}</span> analyzed files
         </span>
-        <span className="hidden sm:inline">Click any row to open the Split Source Inspector</span>
+        <span className="hidden sm:inline">
+          Hover or focus any Risk Score badge for exact factor breakdown
+        </span>
       </div>
     </section>
   );

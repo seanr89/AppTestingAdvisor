@@ -1,10 +1,13 @@
 import type { WorkspaceAnalysis } from "@ata/shared";
-import { FolderOpen, GitBranch, RefreshCw, ShieldCheck } from "lucide-react";
+import { FolderOpen, GitBranch, GitCompare, RefreshCw, ShieldCheck } from "lucide-react";
 import { EcosystemBadge, FreshnessPill } from "./Badges";
 
 export interface WorkspaceBarProps {
   analysis: WorkspaceAnalysis | null;
+  diffOnly: boolean;
+  isTogglingDiff?: boolean;
   isRefreshing: boolean;
+  onToggleDiffOnly: (nextDiffOnly: boolean) => void;
   onOpenPicker: () => void;
   onRefresh: () => void;
   onLogoClick: () => void;
@@ -12,11 +15,17 @@ export interface WorkspaceBarProps {
 
 export function WorkspaceBar({
   analysis,
+  diffOnly,
+  isTogglingDiff = false,
   isRefreshing,
+  onToggleDiffOnly,
   onOpenPicker,
   onRefresh,
   onLogoClick,
 }: WorkspaceBarProps) {
+  const canFilterDiff =
+    analysis !== null && (analysis.isGitRepo || analysis.summary.diffFileCount > 0 || diffOnly);
+
   return (
     <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[#1f2837] bg-[#0e131c]/95 px-4 backdrop-blur">
       <div className="flex min-w-0 items-center gap-3">
@@ -51,7 +60,7 @@ export function WorkspaceBar({
                 ) : null}
               </div>
               <span
-                className="hidden truncate font-mono text-[11px] text-slate-400 lg:inline"
+                className="hidden truncate font-mono text-[11px] text-slate-400 xl:inline"
                 title={analysis.workspacePath}
               >
                 {analysis.workspacePath}
@@ -77,6 +86,59 @@ export function WorkspaceBar({
       </div>
 
       <div className="flex shrink-0 items-center gap-2">
+        {analysis ? (
+          <fieldset
+            aria-label="Scope mode"
+            className="inline-flex items-center rounded-md border border-[#2a364a] bg-[#0b0e14] p-0.5"
+          >
+            <button
+              type="button"
+              aria-pressed={!diffOnly}
+              disabled={isTogglingDiff}
+              onClick={() => {
+                if (diffOnly) {
+                  onToggleDiffOnly(false);
+                }
+              }}
+              className={`inline-flex h-7 items-center gap-1.5 rounded px-2.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-60 ${
+                !diffOnly
+                  ? "bg-slate-800 text-slate-100 shadow-sm"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              All Files
+            </button>
+            <button
+              type="button"
+              aria-pressed={diffOnly}
+              disabled={isTogglingDiff || !canFilterDiff}
+              title={
+                canFilterDiff
+                  ? "Show only files modified in the current Git diff"
+                  : "Git repository not detected"
+              }
+              onClick={() => {
+                if (!diffOnly) {
+                  onToggleDiffOnly(true);
+                }
+              }}
+              className={`inline-flex h-7 items-center gap-1.5 rounded px-2.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:cursor-not-allowed disabled:opacity-45 ${
+                diffOnly
+                  ? "bg-sky-500/20 text-sky-200 ring-1 ring-inset ring-sky-400/40"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <GitCompare className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Git Diff Only</span>
+              {analysis.summary.diffFileCount > 0 ? (
+                <span className="rounded bg-sky-500/20 px-1 font-mono text-[10px] text-sky-200">
+                  {analysis.summary.diffFileCount}
+                </span>
+              ) : null}
+            </button>
+          </fieldset>
+        ) : null}
+
         {analysis ? (
           <button
             type="button"
