@@ -129,7 +129,7 @@ describe("HttpTransportClient", () => {
     } satisfies Partial<TransportError>);
   });
 
-  it("attaches X-ATA-Token header on startCoverageRun and exportArtifact mutations", async () => {
+  it("attaches X-ATA-Token header and hits aligned server routes for runs and export", async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockImplementation(() => Promise.resolve(jsonResponse({ ok: true })));
@@ -140,7 +140,29 @@ describe("HttpTransportClient", () => {
     });
 
     await client.startCoverageRun({ workspacePath: "/repo", ecosystem: "node-ts" });
+    await client.startMutationAudit({
+      workspacePath: "/repo",
+      filePath: "src/index.ts",
+      ecosystem: "node-ts",
+    });
+    await client.cancelRun("run/123");
     await client.exportArtifact({ workspacePath: "/repo", format: "markdown" });
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/runs");
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(
+      JSON.stringify({ workspacePath: "/repo", ecosystem: "node-ts", mode: "coverage" }),
+    );
+    expect(fetchMock.mock.calls[1]?.[0]).toBe("/api/runs");
+    expect(fetchMock.mock.calls[1]?.[1]?.body).toBe(
+      JSON.stringify({
+        workspacePath: "/repo",
+        filePath: "src/index.ts",
+        ecosystem: "node-ts",
+        mode: "mutation",
+      }),
+    );
+    expect(fetchMock.mock.calls[2]?.[0]).toBe("/api/runs/run%2F123/cancel");
+    expect(fetchMock.mock.calls[3]?.[0]).toBe("/api/export");
 
     for (const call of fetchMock.mock.calls) {
       const init = call[1];
@@ -148,5 +170,72 @@ describe("HttpTransportClient", () => {
       const headers = init?.headers as Record<string, string> | undefined;
       expect(headers?.[SESSION_TOKEN_HEADER]).toBe("mut-tok-99");
     }
+  });
+
+  it("subscribes to /api/runs/:id/stream and closes cleanly after terminal SSE event", () => {
+    class FakeEventSource {
+      static latest: FakeEventSource | null = null;
+      readonly url: string;
+      readonly init: EventSourceInit | undefined;
+      onmessage: ((event: MessageEvent<string>) => void) | null = null;
+      onerror: (() => void) | null = null;
+      closed = false;
+
+      constructor(url: string | URL, init?: EventSourceInit) {
+        this.url = String(url);
+        this.init = init;
+        FakeEventSource.latest = this;
+      }
+
+      close() {
+        this.closed = true;
+      }
+    }
+
+    const client = new HttpTransportClient({
+      baseUrl: "http://127.0.0.1:4173",
+      token: "sse-tok-1",
+      EventSourceCtor: FakeEventSource as unknown as typeof EventSource,
+    });
+
+    const onEvent = vi.fn();
+    const onError = vi.fn();
+    const unsubscribe = client.subscribeRunLogs("run-42", onEvent, onError);
+
+    const es = FakeEventSource.latest;
+    expect(es?.url).toBe("http://127.0.0.1:4173/api/runs/run-42/stream?token=sse-tok-1");
+    expect(es?.init).toEqual({ withCredentials: true });
+
+    es?.onmessage?.(
+      new MessageEvent("message", {
+        data: JSON.stringify({
+          runId: "run-42",
+          type: "stdout",
+          timestamp: "2026-12-26T00:00:01.000Z",
+          line: "Running tests...",
+        }),
+      }),
+    );
+    expect(es?.closed).toBe(false);
+
+    es?.onmessage?.(
+      new MessageEvent("message", {
+        data: JSON.stringify({
+          runId: "run-42",
+          type: "complete",
+          timestamp: "2026-12-26T00:00:02.000Z",
+          status: "completed",
+          exitCode: 0,
+        }),
+      }),
+    );
+    expect(es?.closed).toBe(true);
+
+    // Late error after terminal close should not trigger onError
+    es?.onerror?.();
+    expect(onError).not.toHaveBeenCalled();
+    expect(onEvent).toHaveBeenCalledTimes(2);
+
+    unsubscribe();
   });
 });

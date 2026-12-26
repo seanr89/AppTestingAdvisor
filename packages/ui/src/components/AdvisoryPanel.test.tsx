@@ -134,4 +134,54 @@ describe("AdvisoryPanel component", () => {
     const empty = screen.getByTestId("advisory-empty-state");
     expect(empty.textContent).toContain("No testing gaps detected");
   });
+
+  it("wires Export Checklist, Copy Agent Prompt (with Copied! confirmation), and renders surviving-mutant group first", () => {
+    const onExportChecklist = vi.fn();
+    const onCopyAgentPrompt = vi.fn();
+    const mutantAdvisory: AdvisoryItem = {
+      id: "a-mutant",
+      filePath: "ts-app/src/payment-client.ts",
+      symbolName: "chargePayment",
+      category: "surviving-mutant",
+      severity: "high",
+      title: "Surviving mutant: EqualityOperator (>= -> >)",
+      message: "Tests passed when >= was mutated to >",
+      remediationHint: "Add a boundary assertion for exact threshold equality.",
+      startLine: 12,
+      endLine: 12,
+      linkedTestFiles: ["ts-app/tests/payment-client.test.ts"],
+    };
+
+    const { rerender } = render(
+      <AdvisoryPanel
+        file={makeFile({ advisories: [...SAMPLE_ADVISORIES, mutantAdvisory] })}
+        onSelectAdvisory={vi.fn()}
+        onExportChecklist={onExportChecklist}
+        onCopyAgentPrompt={onCopyAgentPrompt}
+      />,
+    );
+
+    // Surviving mutant group is rendered first in triage priority order
+    const groupNodes = screen.getAllByTestId(/^advisory-group-/);
+    expect(groupNodes[0]?.getAttribute("data-testid")).toBe("advisory-group-surviving-mutant");
+    expect(groupNodes[0]?.textContent).toContain("EqualityOperator (>= -> >)");
+
+    // Action bar buttons are enabled and invoke callbacks
+    fireEvent.click(screen.getByRole("button", { name: "Export Checklist" }));
+    expect(onExportChecklist).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy Agent Prompt" }));
+    expect(onCopyAgentPrompt).toHaveBeenCalledWith();
+
+    rerender(
+      <AdvisoryPanel
+        file={makeFile({ advisories: [...SAMPLE_ADVISORIES, mutantAdvisory] })}
+        onSelectAdvisory={vi.fn()}
+        onExportChecklist={onExportChecklist}
+        onCopyAgentPrompt={onCopyAgentPrompt}
+        isPromptCopied
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Copied!" })).toBeTruthy();
+  });
 });

@@ -1,5 +1,14 @@
 import type { WorkspaceAnalysis } from "@ata/shared";
-import { FolderOpen, GitBranch, GitCompare, RefreshCw, ShieldCheck } from "lucide-react";
+import {
+  Download,
+  FolderOpen,
+  GitBranch,
+  GitCompare,
+  Loader2,
+  Play,
+  RefreshCw,
+  ShieldCheck,
+} from "lucide-react";
 import { EcosystemBadge, FreshnessPill } from "./Badges";
 
 export interface WorkspaceBarProps {
@@ -7,7 +16,12 @@ export interface WorkspaceBarProps {
   diffOnly: boolean;
   isTogglingDiff?: boolean;
   isRefreshing: boolean;
+  isExportingChecklist?: boolean;
+  isStartingRun?: boolean;
+  isRunActive?: boolean;
   onToggleDiffOnly: (nextDiffOnly: boolean) => void;
+  onExportChecklist?: () => void;
+  onRunCoverage?: () => void;
   onOpenPicker: () => void;
   onRefresh: () => void;
   onLogoClick: () => void;
@@ -18,7 +32,12 @@ export function WorkspaceBar({
   diffOnly,
   isTogglingDiff = false,
   isRefreshing,
+  isExportingChecklist = false,
+  isStartingRun = false,
+  isRunActive = false,
   onToggleDiffOnly,
+  onExportChecklist,
+  onRunCoverage,
   onOpenPicker,
   onRefresh,
   onLogoClick,
@@ -137,6 +156,44 @@ export function WorkspaceBar({
               ) : null}
             </button>
           </fieldset>
+        ) : null}
+
+        {analysis && onExportChecklist ? (
+          <button
+            type="button"
+            onClick={onExportChecklist}
+            disabled={isExportingChecklist}
+            title={
+              diffOnly
+                ? "Export Markdown review checklist for current Git diff"
+                : "Export Markdown review checklist for workspace"
+            }
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#2a364a] bg-[#141a25] px-2.5 text-xs font-medium text-slate-200 transition hover:border-slate-500 hover:bg-[#1b2231] hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+          >
+            {isExportingChecklist ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" aria-hidden="true" />
+            ) : (
+              <Download className="h-3.5 w-3.5 text-slate-300" aria-hidden="true" />
+            )}
+            <span className="hidden lg:inline">Export Checklist</span>
+          </button>
+        ) : null}
+
+        {analysis && onRunCoverage ? (
+          <button
+            type="button"
+            onClick={onRunCoverage}
+            disabled={isStartingRun || isRunActive}
+            title="Run coverage test suite and stream live output"
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-sky-500/45 bg-sky-500/15 px-2.5 text-xs font-medium text-sky-100 transition hover:border-sky-400/70 hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+          >
+            {isStartingRun || isRunActive ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-300" aria-hidden="true" />
+            ) : (
+              <Play className="h-3.5 w-3.5 fill-current text-sky-300" aria-hidden="true" />
+            )}
+            <span>{isRunActive ? "Running…" : "Run Coverage Now"}</span>
+          </button>
         ) : null}
 
         {analysis ? (
