@@ -1,0 +1,560 @@
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+import type { CoverageReportFormat, Ecosystem } from "@ata/shared";
+import { evaluateExclusion, toPosixPath } from "./exclusions.js";
+
+const SKIPPED_DIRS = new Set([
+  "node_modules",
+  "dist",
+  "build",
+  "bin",
+  "obj",
+  ".git",
+  "TestResults",
+  "coverage",
+]);
+
+const NODE_TS_SOURCE_EXTENSIONS = new Set([
+  ".ts",
+  ".tsx",
+  ".mts",
+  ".cts",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+]);
+
+const DOTNET_SOURCE_EXTENSIONS = new Set([".cs"]);
+
+const MAX_HEURISTIC_READ_BYTES = 1024 * 1024;
+const MAX_REPORT_SNIFF_BYTES = 64 * 1024;
+
+export interface DetectedProject {
+  /** Workspace-relative POSIX directory path (`"."` for the workspace root). */
+  path: string;
+  /** Project name from `package.json` or manifest/directory basename. */
+  name: string;
+  ecosystem: Ecosystem;
+  /** Manifest files found in this directory (e.g., `["package.json", "tsconfig.json"]`, `["DotNetApi.sln"]`). */
+  manifests: string[];
+}
+
+export interface DiscoveredReport {
+  /** Resolved absolute filesystem path to the report file. */
+  path: string;
+  /** Workspace-relative POSIX path when inside the workspace, otherwise normalized path. */
+  relativePath: string;
+  format: CoverageReportFormat;
+  ecosystem: Ecosystem;
+  mtimeMs: number;
+  sizeBytes: number;
+}
+
+export interface ExcludedSourceFile {
+  path: string;
+  ecosystem: Ecosystem;
+  reason: string;
+}
+
+export interface DetectWorkspaceOptions {
+  /**
+   * Explicit coverage report paths (files, directories such as `golden-reports`, or simple
+   * `dir/*` globs), resolved relative to `workspacePath` when not absolute.
+   */
+  reportPaths?: readonly string[];
+  /** Extra POSIX glob patterns to exclude from `sourceFiles`. */
+  extraExcludePatterns?: readonly string[];
+}
+
+export interface WorkspaceDetectionResult {
+  workspacePath: string;
+  ecosystems: Ecosystem[];
+  projects: DetectedProject[];
+  /** Non-excluded workspace-relative POSIX source file paths. */
+  sourceFiles: string[];
+  /** Source files excluded by default or configured noise filters. */
+  excludedFiles: ExcludedSourceFile[];
+  reports: DiscoveredReport[];
+  warnings: string[];
+}
+
+function safeReadTextPrefix(filePath: string, maxBytes: number): string | undefined {
+  try {
+    const stats = statSync(filePath);
+    if (!stats.isFile() || stats.size > maxBytes) {
+      return undefined;
+    }
+    return readFileSync(filePath, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+function safeReadPackageName(packageJsonPath: string, fallback: string): string {
+  try {
+    const raw = readFileSync(packageJsonPath, "utf8");
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "name" in parsed &&
+      typeof parsed.name === "string" &&
+      parsed.name.trim().length > 0
+    ) {
+      return parsed.name.trim();
+    }
+  } catch {
+    // Fall back to directory basename.
+  }
+  return fallback;
+}
+
+function isIstanbulJson(parsed: unknown): boolean {
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return false;
+  }
+  const entries = Object.values(parsed);
+  if (entries.length === 0) {
+    return false;
+  }
+  const first = entries[0];
+  if (typeof first !== "object" || first === null) {
+    return false;
+  }
+  return "statementMap" in first && "fnMap" in first && "branchMap" in first;
+}
+
+function isCoverletJson(parsed: unknown): boolean {
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return false;
+  }
+  const entries = Object.entries(parsed);
+  if (entries.length === 0) {
+    return false;
+  }
+  for (const [moduleKey, moduleValue] of entries) {
+    if (typeof moduleValue !== "object" || moduleValue === null || Array.isArray(moduleValue)) {
+      continue;
+    }
+    if (moduleKey.endsWith(".dll")) {
+      return true;
+    }
+    for (const fileValue of Object.values(moduleValue)) {
+      if (typeof fileValue !== "object" || fileValue === null || Array.isArray(fileValue)) {
+        continue;
+      }
+      for (const classValue of Object.values(fileValue)) {
+        if (typeof classValue !== "object" || classValue === null || Array.isArray(classValue)) {
+          continue;
+        }
+        for (const methodValue of Object.values(classValue)) {
+          if (
+            typeof methodValue === "object" &&
+            methodValue !== null &&
+            ("Lines" in methodValue || "Branches" in methodValue)
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Detects a coverage report format from its filename and optional content preview.
+ */
+export function detectReportFormat(
+  filePath: string,
+  content?: string,
+): CoverageReportFormat | null {
+  const baseName = path.basename(filePath).toLowerCase();
+
+  if (baseName === "lcov.info" || baseName.endsWith(".lcov") || baseName.endsWith(".info")) {
+    if (content === undefined || /^(?:TN:|SF:|DA:|BRDA:|end_of_record)/m.test(content)) {
+      return "lcov";
+    }
+  }
+
+  if (baseName.endsWith(".cobertura.xml") || baseName.includes("cobertura")) {
+    if (baseName.endsWith(".xml")) {
+      return "cobertura-xml";
+    }
+  }
+
+  if (baseName.endsWith(".xml")) {
+    if (content !== undefined && /<coverage[\s>]/i.test(content)) {
+      return "cobertura-xml";
+    }
+  }
+
+  if (baseName === "coverage-final.json") {
+    return "istanbul-json";
+  }
+
+  if (baseName.endsWith(".json")) {
+    if (content !== undefined) {
+      try {
+        const parsed: unknown = JSON.parse(content);
+        if (isIstanbulJson(parsed)) {
+          return "istanbul-json";
+        }
+        if (isCoverletJson(parsed)) {
+          return "coverlet-json";
+        }
+      } catch {
+        return null;
+      }
+    }
+    if (baseName === "coverage.json") {
+      return "coverlet-json";
+    }
+  }
+
+  if (content !== undefined && /^(?:TN:|SF:)/m.test(content)) {
+    return "lcov";
+  }
+
+  return null;
+}
+
+/**
+ * Detects the ecosystem (`node-ts` | `dotnet`) associated with a coverage report.
+ */
+export function detectReportEcosystem(
+  filePath: string,
+  format: CoverageReportFormat,
+  content?: string,
+): Ecosystem {
+  if (format === "istanbul-json") {
+    return "node-ts";
+  }
+  if (format === "coverlet-json") {
+    return "dotnet";
+  }
+  if (format === "lcov") {
+    if (content !== undefined) {
+      const sfLines = [...content.matchAll(/^SF:(.+)$/gm)].map((m) => m[1] ?? "");
+      if (sfLines.length > 0 && sfLines.every((sf) => sf.trim().endsWith(".cs"))) {
+        return "dotnet";
+      }
+    }
+    return "node-ts";
+  }
+
+  // Cobertura XML can come from either ecosystem; inspect file references first.
+  if (content !== undefined) {
+    if (/filename="[^"]*\.cs"/i.test(content) || /\.csproj|\.dll/i.test(content)) {
+      return "dotnet";
+    }
+    if (/filename="[^"]*\.(?:[cm]?[tj]sx?)"/i.test(content)) {
+      return "node-ts";
+    }
+  }
+
+  const normalized = toPosixPath(filePath).toLowerCase();
+  if (normalized.includes("testresults/") || normalized.includes("dotnet")) {
+    return "dotnet";
+  }
+  return "node-ts";
+}
+
+function toRelativePosix(workspacePath: string, absolutePath: string): string {
+  const rel = path.relative(workspacePath, absolutePath);
+  if (rel === "") {
+    return ".";
+  }
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    return toPosixPath(absolutePath);
+  }
+  return toPosixPath(rel);
+}
+
+function walkForFiles(rootDir: string, maxDepth = 10, currentDepth = 0): string[] {
+  if (currentDepth > maxDepth) {
+    return [];
+  }
+  const results: string[] = [];
+  let entries: import("node:fs").Dirent[];
+  try {
+    entries = readdirSync(rootDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  for (const entry of entries) {
+    const fullPath = path.join(rootDir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...walkForFiles(fullPath, maxDepth, currentDepth + 1));
+    } else if (entry.isFile()) {
+      results.push(fullPath);
+    }
+  }
+  return results;
+}
+
+function inspectReportFile(workspacePath: string, absolutePath: string): DiscoveredReport | null {
+  let stats: import("node:fs").Stats;
+  try {
+    stats = statSync(absolutePath);
+    if (!stats.isFile()) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  const ext = path.extname(absolutePath).toLowerCase();
+  const readLimit = ext === ".json" ? MAX_HEURISTIC_READ_BYTES : MAX_REPORT_SNIFF_BYTES;
+  const content = safeReadTextPrefix(absolutePath, readLimit);
+  const format = detectReportFormat(absolutePath, content);
+  if (format === null) {
+    return null;
+  }
+
+  const ecosystem = detectReportEcosystem(absolutePath, format, content);
+  return {
+    path: absolutePath,
+    relativePath: toRelativePosix(workspacePath, absolutePath),
+    format,
+    ecosystem,
+    mtimeMs: stats.mtimeMs,
+    sizeBytes: stats.size,
+  };
+}
+
+function discoverStandardReports(baseDir: string): string[] {
+  const candidates: string[] = [];
+  const fixedPaths = [
+    path.join(baseDir, "coverage", "coverage-final.json"),
+    path.join(baseDir, "coverage", "lcov.info"),
+    path.join(baseDir, "coverage", "cobertura-coverage.xml"),
+    path.join(baseDir, "coverage", "coverage.cobertura.xml"),
+  ];
+
+  for (const candidate of fixedPaths) {
+    try {
+      if (statSync(candidate).isFile()) {
+        candidates.push(candidate);
+      }
+    } catch {
+      // Missing report path is expected during auto-discovery.
+    }
+  }
+
+  const testResultsDir = path.join(baseDir, "TestResults");
+  try {
+    if (statSync(testResultsDir).isDirectory()) {
+      for (const file of walkForFiles(testResultsDir)) {
+        const lower = path.basename(file).toLowerCase();
+        if (lower === "coverage.cobertura.xml" || lower === "coverage.json") {
+          candidates.push(file);
+        }
+      }
+    }
+  } catch {
+    // No TestResults directory present.
+  }
+
+  return candidates;
+}
+
+function expandExplicitReportPath(workspacePath: string, spec: string): string[] {
+  const normalizedSpec = toPosixPath(spec);
+
+  // Support simple trailing `dir/*` expansion (e.g., `golden-reports/*`).
+  if (normalizedSpec.endsWith("/*")) {
+    const dirSpec = normalizedSpec.slice(0, -2);
+    const resolvedDir = path.isAbsolute(dirSpec) ? dirSpec : path.resolve(workspacePath, dirSpec);
+    try {
+      if (!statSync(resolvedDir).isDirectory()) {
+        return [];
+      }
+      return readdirSync(resolvedDir, { withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => path.join(resolvedDir, entry.name))
+        .sort();
+    } catch {
+      return [];
+    }
+  }
+
+  const resolved = path.isAbsolute(spec) ? spec : path.resolve(workspacePath, spec);
+  try {
+    const stats = statSync(resolved);
+    if (stats.isDirectory()) {
+      return walkForFiles(resolved).sort();
+    }
+    if (stats.isFile()) {
+      return [resolved];
+    }
+  } catch {
+    return [];
+  }
+
+  return [];
+}
+
+/**
+ * Recursively detects Node/TS and .NET projects, filters noise source files, and discovers
+ * coverage report artifacts in a local workspace or polyglot monorepo.
+ */
+export function detectWorkspace(
+  workspacePathInput: string,
+  options: DetectWorkspaceOptions = {},
+): WorkspaceDetectionResult {
+  const workspacePath = path.resolve(workspacePathInput);
+  const warnings: string[] = [];
+  const projects: DetectedProject[] = [];
+  const sourceFiles: string[] = [];
+  const excludedFiles: ExcludedSourceFile[] = [];
+  const projectDirs = new Set<string>([workspacePath]);
+  const ecosystemSet = new Set<Ecosystem>();
+
+  const walk = (dir: string): void => {
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch (error) {
+      warnings.push(
+        `Could not read directory ${toRelativePosix(workspacePath, dir)}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return;
+    }
+
+    const sortedEntries = [...entries].sort((a, b) => a.name.localeCompare(b.name));
+    const nodeManifests: string[] = [];
+    const dotnetManifests: string[] = [];
+
+    for (const entry of sortedEntries) {
+      const fullPath = path.join(dir, entry.name);
+
+      if (entry.isDirectory()) {
+        if (!SKIPPED_DIRS.has(entry.name)) {
+          walk(fullPath);
+        }
+        continue;
+      }
+
+      if (!entry.isFile()) {
+        continue;
+      }
+
+      const name = entry.name;
+      if (name === "package.json" || name === "tsconfig.json") {
+        nodeManifests.push(name);
+      } else if (name.endsWith(".sln") || name.endsWith(".csproj")) {
+        dotnetManifests.push(name);
+      }
+
+      const ext = path.extname(name).toLowerCase();
+      let sourceEcosystem: Ecosystem | null = null;
+      if (NODE_TS_SOURCE_EXTENSIONS.has(ext)) {
+        sourceEcosystem = "node-ts";
+      } else if (DOTNET_SOURCE_EXTENSIONS.has(ext)) {
+        sourceEcosystem = "dotnet";
+      }
+
+      if (sourceEcosystem !== null) {
+        const relPosix = toRelativePosix(workspacePath, fullPath);
+        const content = safeReadTextPrefix(fullPath, MAX_HEURISTIC_READ_BYTES);
+        const exclusion = evaluateExclusion(relPosix, sourceEcosystem, {
+          content,
+          extraExcludePatterns: options.extraExcludePatterns,
+        });
+        if (exclusion.excluded) {
+          excludedFiles.push({
+            path: relPosix,
+            ecosystem: sourceEcosystem,
+            reason: exclusion.reason ?? "Excluded as noise",
+          });
+        } else {
+          sourceFiles.push(relPosix);
+        }
+      }
+    }
+
+    const relDir = toRelativePosix(workspacePath, dir);
+    const dirFallbackName = path.basename(dir);
+
+    if (nodeManifests.length > 0) {
+      const pkgJsonPath = path.join(dir, "package.json");
+      const name = nodeManifests.includes("package.json")
+        ? safeReadPackageName(pkgJsonPath, dirFallbackName)
+        : dirFallbackName;
+      projects.push({
+        path: relDir,
+        name,
+        ecosystem: "node-ts",
+        manifests: nodeManifests,
+      });
+      ecosystemSet.add("node-ts");
+      projectDirs.add(dir);
+    }
+
+    if (dotnetManifests.length > 0) {
+      const primaryManifest =
+        dotnetManifests.find((m) => m.endsWith(".sln")) ?? dotnetManifests[0] ?? dirFallbackName;
+      const name = path.basename(primaryManifest, path.extname(primaryManifest));
+      projects.push({
+        path: relDir,
+        name,
+        ecosystem: "dotnet",
+        manifests: dotnetManifests,
+      });
+      ecosystemSet.add("dotnet");
+      projectDirs.add(dir);
+    }
+  };
+
+  walk(workspacePath);
+
+  // Discover standard report paths from workspace root and each detected project dir.
+  const discoveredReportPaths = new Set<string>();
+  for (const dir of projectDirs) {
+    for (const candidate of discoverStandardReports(dir)) {
+      discoveredReportPaths.add(path.resolve(candidate));
+    }
+  }
+
+  // Only include explicit overrides (such as `golden-reports/*`) when passed by caller.
+  if (options.reportPaths !== undefined) {
+    for (const spec of options.reportPaths) {
+      const expanded = expandExplicitReportPath(workspacePath, spec);
+      if (expanded.length === 0) {
+        warnings.push(`Configured report path did not match any files: ${spec}`);
+        continue;
+      }
+      for (const candidate of expanded) {
+        discoveredReportPaths.add(path.resolve(candidate));
+      }
+    }
+  }
+
+  const reports: DiscoveredReport[] = [];
+  for (const reportPath of [...discoveredReportPaths].sort()) {
+    const inspected = inspectReportFile(workspacePath, reportPath);
+    if (inspected !== null) {
+      reports.push(inspected);
+      ecosystemSet.add(inspected.ecosystem);
+    }
+  }
+
+  sourceFiles.sort();
+  excludedFiles.sort((a, b) => a.path.localeCompare(b.path));
+  projects.sort((a, b) => a.path.localeCompare(b.path) || a.ecosystem.localeCompare(b.ecosystem));
+
+  const ecosystems = [...ecosystemSet].sort();
+
+  return {
+    workspacePath,
+    ecosystems,
+    projects,
+    sourceFiles,
+    excludedFiles,
+    reports,
+    warnings,
+  };
+}
