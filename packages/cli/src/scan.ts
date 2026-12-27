@@ -38,7 +38,7 @@ export const HIGH_RISK_SYMBOL_THRESHOLD = 10;
 
 export function formatScanHelpText(): string {
   return [
-    "AppTestingAdvisor (ata scan) — Headless coverage & blind-spot analysis",
+    "TestBrief (ata scan) — Headless coverage & blind-spot analysis",
     "",
     "Usage:",
     "  ata scan [repo-path] [options]",

@@ -128,7 +128,7 @@ describe("POST /api/export", () => {
     expect(mdPayload.format).toBe("markdown");
     expect(mdPayload.filename).toBe("ata-review-checklist.md");
     expect(mdPayload.mimeType).toBe("text/markdown; charset=utf-8");
-    expect(mdPayload.content).toContain("# AppTestingAdvisor Review Checklist");
+    expect(mdPayload.content).toContain("# TestBrief Review Checklist");
     expect(mdPayload.content).toContain("- [ ]");
     expect(mdPayload.content).toContain("ts-app/src/admin-route.ts");
     expect(mdPayload.content).toContain("dotnet-api/src/DotNetApi/OrdersController.cs");

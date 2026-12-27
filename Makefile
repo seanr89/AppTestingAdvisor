@@ -20,7 +20,7 @@ CLI_ENTRY := packages/cli/dist/cli.js
 	lint typecheck test check clean
 
 help: ## Show available targets and configurable variables
-	@printf "AppTestingAdvisor — Local Build & Run Targets\n\n"
+	@printf "TestBrief — Local Build & Run Targets\n\n"
 	@printf "Usage:\n  make <target> [VAR=value ...]\n\n"
 	@printf "Targets:\n"
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)

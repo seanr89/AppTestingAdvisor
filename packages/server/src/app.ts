@@ -452,7 +452,7 @@ function parseWorkspaceSelectBody(raw: unknown): WorkspaceSelectRequest | null {
 }
 
 /**
- * Starts the localhost AppTestingAdvisor HTTP server bound strictly to `127.0.0.1`.
+ * Starts the localhost TestBrief HTTP server bound strictly to `127.0.0.1`.
  */
 export async function startServer(options: StartServerOptions = {}): Promise<ServerInstance> {
   const host = options.host ?? LOOPBACK_HOST;

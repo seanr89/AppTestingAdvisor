@@ -58,7 +58,7 @@ export function WorkspaceBar({
             <ShieldCheck className="h-4 w-4" aria-hidden="true" />
           </span>
           <span className="hidden text-sm font-semibold tracking-tight text-slate-100 sm:inline">
-            AppTestingAdvisor
+            TestBrief
           </span>
         </button>
 

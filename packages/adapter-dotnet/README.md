@@ -1,6 +1,6 @@
 # `@ata/adapter-dotnet`
 
-.NET (C#) adapter for **AppTestingAdvisor**.
+.NET (C#) adapter for **TestBrief**.
 
 ## Modules
 

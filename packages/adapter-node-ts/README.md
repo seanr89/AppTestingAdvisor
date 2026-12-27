@@ -1,6 +1,6 @@
 # `@ata/adapter-node-ts`
 
-Node.js / TypeScript adapter for **AppTestingAdvisor**.
+Node.js / TypeScript adapter for **TestBrief**.
 
 ## Modules
 

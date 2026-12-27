@@ -2,7 +2,7 @@
   "name": "@ata/shared",
   "version": "0.1.0",
   "private": true,
-  "description": "Normalized analysis model Zod schemas, TypeScript contracts, transport interface, and Risk Score math for AppTestingAdvisor.",
+  "description": "Normalized analysis model Zod schemas, TypeScript contracts, transport interface, and Risk Score math for TestBrief.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

@@ -2,7 +2,7 @@
   "name": "@ata/adapter-node-ts",
   "version": "0.1.0",
   "private": true,
-  "description": "Node.js/TypeScript coverage report parsers (Istanbul JSON, LCOV, Cobertura XML) and resolver for AppTestingAdvisor.",
+  "description": "Node.js/TypeScript coverage report parsers (Istanbul JSON, LCOV, Cobertura XML) and resolver for TestBrief.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

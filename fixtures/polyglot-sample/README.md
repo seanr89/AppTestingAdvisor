@@ -1,6 +1,6 @@
 # Polyglot Sample Fixture (`fixtures/polyglot-sample`)
 
-Standalone dual-ecosystem fixture workspace used to verify **AppTestingAdvisor** across Milestones M1–M3 (ingestion parity, async state-machine demangling, noise exclusions, path rebasing, AST advisories, Risk Score ranking, and single-file mutation testing).
+Standalone dual-ecosystem fixture workspace used to verify **TestBrief** across Milestones M1–M3 (ingestion parity, async state-machine demangling, noise exclusions, path rebasing, AST advisories, Risk Score ranking, and single-file mutation testing).
 
 This directory is intentionally **isolated** from the root `pnpm-workspace.yaml`.
 

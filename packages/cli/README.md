@@ -1,6 +1,6 @@
 # `@ata/cli`
 
-Local CLI launcher (`ata`) and headless CI scanner (`ata scan`) for **AppTestingAdvisor**.
+Local CLI launcher (`ata`) and headless CI scanner (`ata scan`) for **TestBrief**.
 
 ## Commands
 

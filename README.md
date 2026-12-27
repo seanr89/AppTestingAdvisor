@@ -1,10 +1,10 @@
-# AppTestingAdvisor
+# TestBrief
 
 A local-first engineering workbench (CLI + Browser Web GUI) that reviews **Node.js / TypeScript** and **.NET (C#)** applications, identifies high-risk testing blind spots (untested error paths, partial branches, zero-coverage entry points, and surviving boundary mutants), and generates actionable test advisories and targeted coding-agent prompts.
 
 ## Architecture Overview
 
-AppTestingAdvisor runs entirely on your machine with zero cloud dependencies:
+TestBrief runs entirely on your machine with zero cloud dependencies:
 
 * **Local CLI (`@ata/cli`) & HTTP/SSE Server (`@ata/server`)** — Binds strictly to `127.0.0.1` with `Host`/`Origin` verification, per-session CSRF token guards (`X-ATA-Token` / `<meta name="ata-token">`), and safe workspace-bound file reads. Exposes REST APIs, Server-Sent Events (SSE) for live test runner logs, and serves the built React workbench.
 * **Browser Web Workbench (`@ata/ui`)** — React + Vite single-page workbench providing a Priority Queue, **All Files vs. Git Diff Only** filtering, transparent Risk Score breakdown popovers, syntax-highlighted split Source Inspector with partial-branch & surviving-mutant gutters, grouped Advisory Panel, Markdown checklist export, **Copy Agent Prompt**, live **Run Coverage Now** drawer, and on-demand **Run Mutation Audit**.
@@ -72,7 +72,7 @@ Key `Makefile` variables: `REPO`, `REPORT`, `PORT` (`4173`), `UI_PORT` (`5173`),
    ```bash
    npx vitest run --coverage   # or jest --coverage / c8 npm test
    ```
-2. Launch AppTestingAdvisor (or use `make run`):
+2. Launch TestBrief (or use `make run`):
    ```bash
    node packages/cli/dist/cli.js /path/to/ts-repo --report /path/to/ts-repo/coverage
    ```
@@ -84,7 +84,7 @@ Key `Makefile` variables: `REPO`, `REPORT`, `PORT` (`4173`), `UI_PORT` (`5173`),
    ```bash
    dotnet test --collect:"XPlat Code Coverage"
    ```
-2. Launch AppTestingAdvisor:
+2. Launch TestBrief:
    ```bash
    node packages/cli/dist/cli.js /path/to/dotnet-repo
    ```
@@ -162,7 +162,7 @@ Mutation tooling is **optional**. When missing, the workbench shows a non-fatal 
   dotnet new tool-manifest && dotnet tool install dotnet-stryker
   ```
 
-When surviving or uncovered mutants are returned, AppTestingAdvisor adds inline gutter markers, elevates the file and symbol Risk Score, and surfaces a high-severity `surviving-mutant` advisory.
+When surviving or uncovered mutants are returned, TestBrief adds inline gutter markers, elevates the file and symbol Risk Score, and surfaces a high-severity `surviving-mutant` advisory.
 
 ## Troubleshooting
 
