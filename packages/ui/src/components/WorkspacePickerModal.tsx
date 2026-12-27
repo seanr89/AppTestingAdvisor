@@ -153,6 +153,8 @@ export function WorkspacePickerModal({
     }
   };
 
+  const selectedPath = listing?.currentPath ?? pathInput;
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
@@ -181,9 +183,9 @@ export function WorkspacePickerModal({
         </div>
 
         {/* Body */}
-        <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[260px_1fr]">
+        <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[260px_minmax(0,1fr)]">
           {/* Recent Workspaces sidebar */}
-          <aside className="flex flex-col border-b border-[#1f2837] bg-[#0b0f16] md:border-r md:border-b-0">
+          <aside className="flex min-h-0 min-w-0 flex-col border-b border-[#1f2837] bg-[#0b0f16] md:border-r md:border-b-0">
             <div className="flex items-center gap-1.5 border-b border-[#1f2837] px-4 py-2.5 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
               <Clock className="h-3.5 w-3.5" aria-hidden="true" />
               Recent Workspaces
@@ -240,7 +242,7 @@ export function WorkspacePickerModal({
           </aside>
 
           {/* Directory Browser */}
-          <div className="flex min-h-0 flex-col">
+          <div className="flex min-h-0 min-w-0 flex-col">
             <form
               onSubmit={handlePathFormSubmit}
               className="flex items-center gap-2 border-b border-[#1f2837] bg-[#111620] px-4 py-2.5"
@@ -366,29 +368,32 @@ export function WorkspacePickerModal({
             </div>
 
             {/* Footer */}
-            <div className="flex items-center justify-between gap-3 border-t border-[#1f2837] bg-[#111620] px-4 py-3">
-              <span className="truncate font-mono text-[11px] text-slate-400">
-                Selected: {listing?.currentPath ?? pathInput}
+            <div className="flex flex-col gap-2.5 border-t border-[#1f2837] bg-[#111620] px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+              <span
+                className="min-w-0 flex-1 truncate font-mono text-[11px] text-slate-400"
+                title={selectedPath || undefined}
+              >
+                Selected: {selectedPath}
               </span>
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex shrink-0 items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={onClose}
                   disabled={isSubmitting}
-                  className="h-8 rounded-md border border-[#2a364a] px-3 text-xs font-medium text-slate-300 transition hover:bg-slate-800"
+                  className="h-8 shrink-0 whitespace-nowrap rounded-md border border-[#2a364a] px-3 text-xs font-medium text-slate-300 transition hover:bg-slate-800"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
                   disabled={isSubmitting || !(listing?.currentPath || pathInput.trim())}
-                  onClick={() => void handleOpenPath(listing?.currentPath ?? pathInput)}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-sky-400/50 bg-sky-500/20 px-3.5 text-xs font-medium text-sky-100 transition hover:bg-sky-500/30 disabled:opacity-50"
+                  onClick={() => void handleOpenPath(selectedPath)}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-sky-400/50 bg-sky-500/20 px-3.5 text-xs font-medium text-sky-100 transition hover:bg-sky-500/30 disabled:opacity-50"
                 >
                   {isSubmitting ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
                   ) : (
-                    <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                    <FolderOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   )}
                   {isSubmitting ? "Analyzing…" : "Open This Folder"}
                 </button>
