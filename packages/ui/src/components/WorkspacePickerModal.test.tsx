@@ -107,3 +107,42 @@ describe("WorkspacePickerModal native folder picker", () => {
     expect(notice).toHaveTextContent(/zenity/i);
   });
 });
+
+describe("WorkspacePickerModal footer overflow protection", () => {
+  it("constrains grid columns and truncates long selected paths without clipping footer actions", async () => {
+    const longPath =
+      "/Users/developer/Documents/engineering/monorepos/very-long-organization-name/AppTestingAdvisor/fixtures/polyglot-sample/packages/deeply-nested-workspace";
+    const transport = createMockTransport({
+      listDirectories: vi.fn().mockResolvedValue({
+        currentPath: longPath,
+        parentPath: "/Users/developer/Documents",
+        entries: [],
+      }),
+    });
+
+    const { container } = render(
+      <WorkspacePickerModal
+        isOpen
+        activeWorkspacePath={longPath}
+        transport={transport}
+        onClose={vi.fn()}
+        onSelectWorkspace={vi.fn()}
+      />,
+    );
+
+    const selectedLabel = await screen.findByText(`Selected: ${longPath}`);
+    expect(selectedLabel).toHaveAttribute("title", longPath);
+    expect(selectedLabel).toHaveClass("min-w-0", "flex-1", "truncate");
+
+    const cancelButton = screen.getByRole("button", { name: "Cancel" });
+    const openButton = screen.getByRole("button", { name: "Open This Folder" });
+    expect(cancelButton).toHaveClass("shrink-0", "whitespace-nowrap");
+    expect(openButton).toHaveClass("shrink-0", "whitespace-nowrap");
+
+    const sidebar = container.querySelector("aside");
+    expect(sidebar).toHaveClass("min-w-0");
+
+    const directoryColumn = sidebar?.nextElementSibling;
+    expect(directoryColumn).toHaveClass("min-w-0");
+  });
+});
