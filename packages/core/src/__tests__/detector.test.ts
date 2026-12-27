@@ -231,3 +231,103 @@ describe("detectReportFormat & detectReportEcosystem", () => {
     expect(detectReportEcosystem("report.xml", "cobertura-xml", csXml)).toBe("dotnet");
   });
 });
+
+describe("detectWorkspace nested testing projects and coverage folders", () => {
+  it("discovers nested test projects, marks isTestProject, and finds nested coverage/TestResults", () => {
+    const root = makeTempDir("ata-detector-nested-");
+
+    // Node/TS app with nested tests/package.json and nested coverage/
+    mkdirSync(path.join(root, "services/web/src"), { recursive: true });
+    mkdirSync(path.join(root, "services/web/tests/coverage/lcov-report"), { recursive: true });
+    mkdirSync(path.join(root, "services/web/coverage/unit"), { recursive: true });
+    writeFileSync(
+      path.join(root, "services/web/package.json"),
+      JSON.stringify({ name: "@acme/web" }),
+    );
+    writeFileSync(path.join(root, "services/web/src/orders.ts"), "export const ok = true;\n");
+    writeFileSync(
+      path.join(root, "services/web/tests/package.json"),
+      JSON.stringify({ name: "@acme/web-tests", private: true }),
+    );
+    writeFileSync(
+      path.join(root, "services/web/tests/orders.test.ts"),
+      "import { it, expect } from 'vitest';\nit('ok', () => expect(true).toBe(true));\n",
+    );
+    writeFileSync(
+      path.join(root, "services/web/tests/coverage/lcov.info"),
+      "TN:\nSF:../src/orders.ts\nDA:1,1\nend_of_record\n",
+    );
+    writeFileSync(
+      path.join(root, "services/web/tests/coverage/lcov-report/index.js"),
+      "console.log('html report asset');\n",
+    );
+    writeFileSync(
+      path.join(root, "services/web/coverage/unit/coverage-final.json"),
+      JSON.stringify({
+        "/ci/services/web/src/orders.ts": {
+          statementMap: {},
+          fnMap: {},
+          branchMap: {},
+          s: {},
+          f: {},
+          b: {},
+        },
+      }),
+    );
+
+    // .NET service with nested test project and TestResults inside a non-manifest folder
+    mkdirSync(path.join(root, "services/api/src/Api"), { recursive: true });
+    mkdirSync(path.join(root, "services/api/tests/Api.UnitTests/TestResults/run-1"), {
+      recursive: true,
+    });
+    writeFileSync(path.join(root, "services/api/Api.sln"), "");
+    writeFileSync(
+      path.join(root, "services/api/src/Api/Api.csproj"),
+      '<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>',
+    );
+    writeFileSync(path.join(root, "services/api/src/Api/Order.cs"), "public class Order { }\n");
+    writeFileSync(
+      path.join(root, "services/api/tests/Api.UnitTests/Api.UnitTests.csproj"),
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup></Project>',
+    );
+    writeFileSync(
+      path.join(root, "services/api/tests/Api.UnitTests/OrderTests.cs"),
+      "public class OrderTests { }\n",
+    );
+    writeFileSync(
+      path.join(root, "services/api/tests/Api.UnitTests/TestResults/run-1/api.cobertura.xml"),
+      `<coverage><packages><package name="Api"><classes><class filename="Order.cs" /></classes></package></packages></coverage>`,
+    );
+
+    // Also include a non-manifest tests/coverage directory at root
+    mkdirSync(path.join(root, "tests/coverage"), { recursive: true });
+    writeFileSync(
+      path.join(root, "tests/coverage/lcov.info"),
+      "TN:\nSF:services/web/src/orders.ts\nDA:1,1\nend_of_record\n",
+    );
+
+    const result = detectWorkspace(root);
+
+    const webProj = result.projects.find((p) => p.path === "services/web");
+    const webTestsProj = result.projects.find((p) => p.path === "services/web/tests");
+    const apiSln = result.projects.find((p) => p.path === "services/api");
+    const apiProd = result.projects.find((p) => p.path === "services/api/src/Api");
+    const apiTests = result.projects.find((p) => p.path === "services/api/tests/Api.UnitTests");
+
+    expect(webProj?.isTestProject).toBeUndefined();
+    expect(webTestsProj?.isTestProject).toBe(true);
+    expect(apiSln?.isTestProject).toBeUndefined();
+    expect(apiProd?.isTestProject).toBeUndefined();
+    expect(apiTests?.isTestProject).toBe(true);
+
+    // HTML report assets inside lcov-report must never leak into sourceFiles.
+    expect(result.sourceFiles).not.toContain("services/web/tests/coverage/lcov-report/index.js");
+
+    expect(result.reports.map((r) => r.relativePath)).toEqual([
+      "services/api/tests/Api.UnitTests/TestResults/run-1/api.cobertura.xml",
+      "services/web/coverage/unit/coverage-final.json",
+      "services/web/tests/coverage/lcov.info",
+      "tests/coverage/lcov.info",
+    ]);
+  });
+});

@@ -1,4 +1,6 @@
+import path from "node:path";
 import type { PathMapping } from "@ata/shared";
+import { hasTestDirectorySegment, isTestDirectorySegment } from "./project-layout.js";
 
 /**
  * Normalizes a coverage report path or file URL to a clean POSIX path:
@@ -134,28 +136,66 @@ interface WorkspaceEntry {
   lowerSegments: string[];
 }
 
+/**
+ * Infers the owning project or nested test folder directory for a workspace-relative coverage
+ * report path by stripping trailing `/coverage/...` or `/TestResults/...` segments.
+ * Returns `""` for reports rooted at the workspace root.
+ */
+export function inferReportBaseDir(reportRelativePath: string): string {
+  const normalized = normalizeCoveragePath(reportRelativePath).replace(/^\/+/, "");
+  if (normalized.length === 0) {
+    return "";
+  }
+
+  const segments = normalized.split("/");
+  const coverageIdx = segments.indexOf("coverage");
+  if (coverageIdx >= 0) {
+    return segments.slice(0, coverageIdx).join("/");
+  }
+
+  const testResultsIdx = segments.findIndex((segment) => segment.toLowerCase() === "testresults");
+  if (testResultsIdx >= 0) {
+    return segments.slice(0, testResultsIdx).join("/");
+  }
+
+  const dir = path.posix.dirname(normalized);
+  return dir === "." ? "" : dir;
+}
+
 export interface PathRebaserOptions {
   /** Optional explicit prefix mappings applied before longest-suffix matching. */
   explicitMappings?: readonly PathMapping[];
   /** Enable case-insensitive suffix matching even for non-Windows paths (default: false). */
   caseInsensitive?: boolean;
+  /** Optional workspace-relative POSIX base directory for resolving relative report paths. */
+  defaultBaseDir?: string;
 }
 
 /**
  * Rebases foreign/CI/container/Windows coverage report paths onto known workspace-relative
- * POSIX file paths using explicit mappings and longest-matching path suffix.
+ * POSIX file paths using explicit mappings, optional report base directory resolution, and
+ * longest-matching path suffix.
  */
 export class PathRebaser {
-  private readonly exactMap = new Map<string, string>();
-  private readonly lowerMap = new Map<string, string>();
-  private readonly entries: WorkspaceEntry[] = [];
+  private readonly exactMap: Map<string, string>;
+  private readonly lowerMap: Map<string, string>;
+  private readonly entries: WorkspaceEntry[];
   private readonly explicitMappings: PathMapping[];
-  private readonly detectedMappings = new Map<string, PathMapping>();
+  private readonly detectedMappings: Map<string, PathMapping>;
   private readonly caseInsensitive: boolean;
+  private readonly defaultBaseDir: string;
 
   constructor(workspaceFiles: Iterable<string>, options: PathRebaserOptions = {}) {
     this.explicitMappings = [...(options.explicitMappings ?? [])];
     this.caseInsensitive = options.caseInsensitive ?? false;
+    this.defaultBaseDir = normalizeCoveragePath(options.defaultBaseDir ?? "").replace(
+      /^\/+|\/+$/g,
+      "",
+    );
+    this.exactMap = new Map<string, string>();
+    this.lowerMap = new Map<string, string>();
+    this.entries = [];
+    this.detectedMappings = new Map<string, PathMapping>();
 
     const seen = new Set<string>();
     for (const file of workspaceFiles) {
@@ -177,6 +217,81 @@ export class PathRebaser {
         this.lowerMap.set(lowerKey, normalized);
       }
     }
+  }
+
+  /**
+   * Creates a lightweight view sharing this rebaser's precomputed indexes and discovered
+   * mappings, scoped to resolve relative report paths against `baseDir`.
+   */
+  withBaseDir(baseDir: string): PathRebaser {
+    const normalizedBaseDir = normalizeCoveragePath(baseDir).replace(/^\/+|\/+$/g, "");
+    const view = Object.create(PathRebaser.prototype) as {
+      exactMap: Map<string, string>;
+      lowerMap: Map<string, string>;
+      entries: WorkspaceEntry[];
+      explicitMappings: PathMapping[];
+      detectedMappings: Map<string, PathMapping>;
+      caseInsensitive: boolean;
+      defaultBaseDir: string;
+    };
+    view.exactMap = this.exactMap;
+    view.lowerMap = this.lowerMap;
+    view.entries = this.entries;
+    view.explicitMappings = this.explicitMappings;
+    view.detectedMappings = this.detectedMappings;
+    view.caseInsensitive = this.caseInsensitive;
+    view.defaultBaseDir = normalizedBaseDir;
+    return view as unknown as PathRebaser;
+  }
+
+  private resolveAgainstBaseDir(relativeNormalized: string): string | null {
+    if (this.defaultBaseDir.length === 0) {
+      return null;
+    }
+
+    const tryCandidate = (baseDir: string): string | null => {
+      const combined =
+        baseDir.length > 0
+          ? normalizeCoveragePath(`${baseDir}/${relativeNormalized}`)
+          : normalizeCoveragePath(relativeNormalized);
+      if (combined.length === 0 || combined.startsWith("..") || combined.startsWith("/")) {
+        return null;
+      }
+      const exact = this.exactMap.get(combined);
+      if (exact !== undefined) {
+        return exact;
+      }
+      if (this.caseInsensitive) {
+        return this.lowerMap.get(combined.toLowerCase()) ?? null;
+      }
+      return null;
+    };
+
+    const direct = tryCandidate(this.defaultBaseDir);
+    if (direct !== null) {
+      return direct;
+    }
+
+    // If the report originates inside a nested test folder (e.g. `packages/api/tests/unit`),
+    // also probe ancestors above those test directory segments (`packages/api/tests`, `packages/api`).
+    if (hasTestDirectorySegment(this.defaultBaseDir)) {
+      const segments = this.defaultBaseDir.split("/");
+      let idx = segments.length - 1;
+      while (idx >= 0) {
+        const current = segments[idx];
+        const parent = segments.slice(0, idx).join("/");
+        const match = tryCandidate(parent);
+        if (match !== null) {
+          return match;
+        }
+        if (current !== undefined && !isTestDirectorySegment(current)) {
+          break;
+        }
+        idx -= 1;
+      }
+    }
+
+    return null;
   }
 
   /**
@@ -202,6 +317,15 @@ export class PathRebaser {
     const exactMatch = this.exactMap.get(withoutLeadingSlash);
     if (exactMatch !== undefined) {
       return exactMatch;
+    }
+
+    // 2.5 Contextual base-dir resolution for relative paths emitted by nested coverage reports.
+    const isRelative = !normalized.startsWith("/") && !/^[A-Za-z]:\//.test(normalized);
+    if (isRelative && this.defaultBaseDir.length > 0) {
+      const baseMatch = this.resolveAgainstBaseDir(normalized);
+      if (baseMatch !== null) {
+        return baseMatch;
+      }
     }
 
     // 3. Previously detected prefix mappings help disambiguate short/ambiguous suffixes.

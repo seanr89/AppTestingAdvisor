@@ -410,4 +410,44 @@ describe("run routes & SSE streaming", () => {
     );
     expect(streamMissing.status).toBe(404);
   });
+
+  it("falls back to a nested test project runner when projectPath points to its enclosing app", async () => {
+    const appDir = path.join(workspaceDir, "app");
+    const appTestsDir = path.join(appDir, "tests");
+    mkdirSync(appTestsDir, { recursive: true });
+    writeFileSync(path.join(appDir, "package.json"), JSON.stringify({ name: "outer-app" }));
+    writeFileSync(
+      path.join(appTestsDir, "package.json"),
+      JSON.stringify({
+        name: "outer-app-tests",
+        private: true,
+        scripts: { test: "node --test" },
+      }),
+    );
+    writeFileSync(
+      path.join(appTestsDir, "smoke.test.js"),
+      "import test from 'node:test';\ntest('ok', () => {});\n",
+    );
+
+    await selectWorkspace();
+
+    const startRes = await fetch(`${instance.url}/api/runs`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-ATA-Token": instance.token,
+      },
+      body: JSON.stringify({
+        workspacePath: workspaceDir,
+        ecosystem: "node-ts",
+        projectPath: "app",
+      }),
+    });
+
+    expect(startRes.status).toBe(202);
+    const started = (await startRes.json()) as RunStartResponse;
+    expect(started.command).toContain("node --test");
+    const snapshot = instance.runner.getRun(started.runId);
+    expect(snapshot?.cwd).toBe(appTestsDir);
+  });
 });

@@ -47,6 +47,13 @@ describe("isTestFile", () => {
     expect(isTestFile("tests/OrderServiceSpecs.cs")).toBe(true);
     expect(isTestFile("dotnet-api/tests/DotNetApi.Tests/TestHelpers.cs")).toBe(true);
     expect(isTestFile("dotnet-api\\tests\\DotNetApi.Tests\\OrderProcessorTests.cs")).toBe(true);
+    expect(isTestFile("src/helper.test.mts")).toBe(true);
+    expect(isTestFile("src/helper.spec.cts")).toBe(true);
+    expect(isTestFile("app/tests/unit/calc.ts")).toBe(true);
+    expect(isTestFile("app/spec/pricing.ts")).toBe(true);
+    expect(isTestFile("app/e2e/checkout.ts")).toBe(true);
+    expect(isTestFile("services/api/tests/unit/Api.UnitTests/OrderHelper.cs")).toBe(true);
+    expect(isTestFile("services/api/tests/Api.IntegrationTests/Fixture.cs")).toBe(true);
   });
 
   it("rejects regular production source files", () => {
@@ -54,6 +61,9 @@ describe("isTestFile", () => {
     expect(isTestFile("src/testing-utils.ts")).toBe(false);
     expect(isTestFile("dotnet-api/src/DotNetApi/OrdersController.cs")).toBe(false);
     expect(isTestFile("dotnet-api/src/DotNetApi/OrderProcessor.cs")).toBe(false);
+    expect(isTestFile("dotnet-api/src/DotNetApi/Latest.cs")).toBe(false);
+    expect(isTestFile("dotnet-api/src/DotNetApi/Contests.cs")).toBe(false);
+    expect(isTestFile("tests/README.md")).toBe(false);
     expect(isTestFile("")).toBe(false);
   });
 });
@@ -272,5 +282,112 @@ describe("linkTestFiles static import and symbol scanning", () => {
       "dotnet/tests/AppA.Tests/OrderServiceTests.cs",
     ]);
     expect(links.get("dotnet/src/AppB/OrderService.cs")).toEqual([]);
+  });
+
+  it("links nested JS/TS test folders, sibling test packages, and workspace package imports", () => {
+    const root = makeTempDir("ata-test-linker-nested-ts-");
+
+    writeFixtureFile(root, "packages/api/package.json", JSON.stringify({ name: "@acme/api" }));
+    writeFixtureFile(
+      root,
+      "packages/api/src/orders.ts",
+      "export function submitOrder(id: string) { return id; }\n",
+    );
+    writeFixtureFile(
+      root,
+      "packages/api/src/utils.ts",
+      "export function formatCode(v: string) { return v; }\n",
+    );
+    writeFixtureFile(
+      root,
+      "packages/api/tests/unit/utils.test.ts",
+      "import { it } from 'vitest';\n",
+    );
+    writeFixtureFile(
+      root,
+      "packages/api/tests/src/orders.test.ts",
+      "import { it } from 'vitest';\n",
+    );
+    writeFixtureFile(
+      root,
+      "packages/api-tests/integration.test.ts",
+      "import { submitOrder } from '@acme/api/orders';\nexport const r = () => submitOrder('1');\n",
+    );
+    writeFixtureFile(
+      root,
+      "packages/api-tests/entry.test.ts",
+      "import { submitOrder } from '@acme/api';\nexport const r = () => submitOrder('2');\n",
+    );
+
+    const links = linkTestFiles(
+      root,
+      ["packages/api/src/orders.ts", "packages/api/src/utils.ts"],
+      [
+        "packages/api/tests/unit/utils.test.ts",
+        "packages/api/tests/src/orders.test.ts",
+        "packages/api-tests/integration.test.ts",
+        "packages/api-tests/entry.test.ts",
+      ],
+    );
+
+    expect(links.get("packages/api/src/utils.ts")).toEqual([
+      "packages/api/tests/unit/utils.test.ts",
+    ]);
+    expect(links.get("packages/api/src/orders.ts")).toEqual([
+      "packages/api-tests/entry.test.ts",
+      "packages/api-tests/integration.test.ts",
+      "packages/api/tests/src/orders.test.ts",
+    ]);
+  });
+
+  it("links C# tests across directories using ProjectReference and isolates unrelated projects", () => {
+    const root = makeTempDir("ata-test-linker-nested-cs-");
+
+    writeFixtureFile(
+      root,
+      "services/alpha/src/Alpha/Alpha.csproj",
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>',
+    );
+    writeFixtureFile(
+      root,
+      "services/alpha/src/Alpha/OrderService.cs",
+      "namespace Alpha;\npublic class OrderService { }\n",
+    );
+    writeFixtureFile(
+      root,
+      "services/beta/src/Beta/Beta.csproj",
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>',
+    );
+    writeFixtureFile(
+      root,
+      "services/beta/src/Beta/OrderService.cs",
+      "namespace Beta;\npublic class OrderService { }\n",
+    );
+    writeFixtureFile(
+      root,
+      "tests/unit/CustomAlpha.UnitTests/CustomAlpha.UnitTests.csproj",
+      [
+        '<Project Sdk="Microsoft.NET.Sdk">',
+        "  <PropertyGroup><TargetFramework>net9.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup>",
+        '  <ItemGroup><ProjectReference Include="..\\..\\..\\services\\alpha\\src\\Alpha\\Alpha.csproj" /></ItemGroup>',
+        "</Project>",
+      ].join("\n"),
+    );
+    writeFixtureFile(
+      root,
+      "tests/unit/CustomAlpha.UnitTests/OrderServiceTests.cs",
+      "using Alpha;\npublic class OrderServiceTests { }\n",
+    );
+
+    const links = linkTestFiles(
+      root,
+      ["services/alpha/src/Alpha/OrderService.cs", "services/beta/src/Beta/OrderService.cs"],
+      ["tests/unit/CustomAlpha.UnitTests/OrderServiceTests.cs"],
+    );
+
+    expect(links.get("services/alpha/src/Alpha/OrderService.cs")).toEqual([
+      "tests/unit/CustomAlpha.UnitTests/OrderServiceTests.cs",
+    ]);
+    expect(links.get("services/beta/src/Beta/OrderService.cs")).toEqual([]);
   });
 });

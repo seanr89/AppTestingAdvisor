@@ -229,4 +229,79 @@ describe("configureTestingSetup", () => {
     expect(workflow).toContain("pnpm test");
     expect(getGaps(tempDir)).toEqual([]);
   });
+
+  it("scaffolds starter Node/TS test file into an existing nested tests/unit directory", () => {
+    writeFiles(tempDir, {
+      "package.json": JSON.stringify({
+        name: "nested-test-dir-app",
+        scripts: { test: "vitest run", "test:coverage": "vitest run --coverage" },
+        devDependencies: { vitest: "^3.2.7", "@vitest/coverage-v8": "^3.2.7" },
+      }),
+      "tsconfig.json": "{}",
+      "src/calc.ts": "export const calc = () => 1;\n",
+      "tests/unit/.gitkeep": "",
+    });
+
+    const result = configureTestingSetup({
+      workspacePath: tempDir,
+      category: "missing-test-files",
+      projectPath: ".",
+      ecosystem: "node-ts",
+    });
+
+    expect(result.applied).toBe(true);
+    expect(result.createdFiles).toEqual(["tests/unit/smoke.test.ts"]);
+    expect(getGaps(tempDir)).toEqual([]);
+  });
+
+  it("respects an existing tests/ folder for .NET even without src/", () => {
+    writeFiles(tempDir, {
+      "MyApp.sln": "",
+      "MyApp/MyApp.csproj":
+        '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>',
+      "tests/.gitkeep": "",
+    });
+
+    const result = configureTestingSetup({
+      workspacePath: tempDir,
+      category: "missing-dotnet-test-project",
+      projectPath: ".",
+      ecosystem: "dotnet",
+    });
+
+    expect(result.applied).toBe(true);
+    expect(result.createdFiles).toContain("tests/MyApp.Tests/MyApp.Tests.csproj");
+    expect(getGaps(tempDir)).toEqual([]);
+  });
+
+  it("adds coverlet.collector to a cross-directory .NET test project referenced via ProjectReference", () => {
+    writeFiles(tempDir, {
+      "services/api/Api.sln": "",
+      "services/api/src/Api/Api.csproj":
+        '<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>',
+      "tests/Api.Tests/Api.Tests.csproj": [
+        '<Project Sdk="Microsoft.NET.Sdk">',
+        "  <PropertyGroup><TargetFramework>net9.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup>",
+        "  <ItemGroup>",
+        '    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />',
+        '    <PackageReference Include="xunit" Version="2.9.3" />',
+        '    <ProjectReference Include="..\\..\\services\\api\\src\\Api\\Api.csproj" />',
+        "  </ItemGroup>",
+        "</Project>",
+      ].join("\n"),
+    });
+
+    expect(getGaps(tempDir).map((g) => g.category)).toEqual(["missing-dotnet-coverage-collector"]);
+
+    const result = configureTestingSetup({
+      workspacePath: tempDir,
+      category: "missing-dotnet-coverage-collector",
+      projectPath: "services/api",
+      ecosystem: "dotnet",
+    });
+
+    expect(result.applied).toBe(true);
+    expect(result.modifiedFiles).toEqual(["tests/Api.Tests/Api.Tests.csproj"]);
+    expect(getGaps(tempDir)).toEqual([]);
+  });
 });

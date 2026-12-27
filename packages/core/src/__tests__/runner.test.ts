@@ -185,6 +185,86 @@ describe("detectRunnerCommands", () => {
     expect(dotnetSln?.args).toEqual(["test", "DotNetApi.sln", "--collect:XPlat Code Coverage"]);
     expect(tsVitest?.args).toEqual(["vitest", "run", "--coverage"]);
   });
+
+  it("handles nested vitest configs, node --test, and excludes production .csproj while preferring test .csproj over test-less .sln", () => {
+    const appDir = path.join(tempDir, "app");
+    const appTestsDir = path.join(appDir, "tests");
+    const nodeTestDir = path.join(tempDir, "native-node");
+    const slnDir = path.join(tempDir, "services/api");
+    const prodCsprojDir = path.join(slnDir, "src/Api");
+    const testCsprojDir = path.join(tempDir, "tests/Api.Tests");
+
+    for (const dir of [appTestsDir, nodeTestDir, prodCsprojDir, testCsprojDir]) {
+      mkdirSync(dir, { recursive: true });
+    }
+
+    writeFileSync(
+      path.join(appDir, "package.json"),
+      JSON.stringify({ name: "app", devDependencies: { vitest: "^3.0.0" } }),
+    );
+    writeFileSync(path.join(appTestsDir, "vitest.config.ts"), "export default {};\n");
+    writeFileSync(
+      path.join(nodeTestDir, "package.json"),
+      JSON.stringify({ name: "native-node", scripts: { test: "node --test" } }),
+    );
+    writeFileSync(path.join(slnDir, "Api.sln"), "");
+    writeFileSync(
+      path.join(prodCsprojDir, "Api.csproj"),
+      '<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>',
+    );
+    writeFileSync(
+      path.join(testCsprojDir, "Api.Tests.csproj"),
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup></Project>',
+    );
+
+    const commands = detectRunnerCommands(tempDir, [
+      { path: "app", name: "app", ecosystem: "node-ts", manifests: ["package.json"] },
+      {
+        path: "native-node",
+        name: "native-node",
+        ecosystem: "node-ts",
+        manifests: ["package.json"],
+      },
+      { path: "services/api", name: "Api", ecosystem: "dotnet", manifests: ["Api.sln"] },
+      {
+        path: "services/api/src/Api",
+        name: "Api",
+        ecosystem: "dotnet",
+        manifests: ["Api.csproj"],
+      },
+      {
+        path: "tests/Api.Tests",
+        name: "Api.Tests",
+        ecosystem: "dotnet",
+        manifests: ["Api.Tests.csproj"],
+      },
+    ]);
+
+    const appCmd = commands.find((c) => c.cwd === appDir);
+    expect(appCmd?.args).toEqual([
+      "vitest",
+      "run",
+      "--coverage",
+      "--config",
+      "tests/vitest.config.ts",
+    ]);
+
+    const nodeCmd = commands.find((c) => c.cwd === nodeTestDir);
+    expect(nodeCmd).toEqual({
+      command: "node",
+      args: ["--test", "--experimental-test-coverage"],
+      cwd: nodeTestDir,
+      ecosystem: "node-ts",
+      label: "Node test coverage (native-node)",
+    });
+
+    // Production .csproj must NOT emit a dotnet test command.
+    expect(commands.some((c) => c.cwd === prodCsprojDir)).toBe(false);
+
+    // Cross-directory test .csproj must precede the test-less .sln.
+    const dotnetCmds = commands.filter((c) => c.ecosystem === "dotnet");
+    expect(dotnetCmds.map((c) => c.args[1])).toEqual(["Api.Tests.csproj", "Api.sln"]);
+  });
 });
 
 describe("parseCommandOverride", () => {

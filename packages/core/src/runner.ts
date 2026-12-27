@@ -1,10 +1,16 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { Ecosystem, RunLogEvent, RunMode, RunStatus } from "@ata/shared";
 import type { DetectedProject } from "./detector.js";
+import { toPosixPath } from "./exclusions.js";
+import {
+  findImmediateTestSubdirs,
+  isDotNetTestCsproj,
+  parseSlnProjectReferences,
+} from "./project-layout.js";
 
 export const DEFAULT_RUN_TIMEOUT_MS = 10 * 60 * 1000;
 export const DEFAULT_MAX_EVENTS_PER_RUN = 1000;
@@ -313,6 +319,88 @@ export function parseCommandOverride(raw: string): { command: string; args: stri
   return { command, args };
 }
 
+function scriptsMentionNodeTest(pkg: PackageJsonShape): boolean {
+  if (typeof pkg.scripts !== "object" || pkg.scripts === null) {
+    return false;
+  }
+  const pattern = /\bnode\s+(?:--[\w-]+\s+)*--test\b/i;
+  for (const value of Object.values(pkg.scripts)) {
+    if (typeof value === "string" && pattern.test(value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findRunnerConfigInDir(dir: string, tool: "vitest" | "jest"): string | null {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return null;
+  }
+  const pattern = new RegExp(`^${tool}\\.config\\.(?:ts|mts|cts|js|mjs|cjs)$`, "i");
+  const match = names.sort().find((name) => pattern.test(name));
+  return match ?? null;
+}
+
+function findRunnerConfigInTestSubdir(projectDir: string, tool: "vitest" | "jest"): string | null {
+  if (findRunnerConfigInDir(projectDir, tool) !== null) {
+    return null;
+  }
+  for (const subdir of findImmediateTestSubdirs(projectDir)) {
+    const configFile = findRunnerConfigInDir(subdir, tool);
+    if (configFile !== null) {
+      return toPosixPath(path.relative(projectDir, path.join(subdir, configFile)));
+    }
+  }
+  return null;
+}
+
+function hasAncestorDependency(
+  workspaceRoot: string,
+  projectDir: string,
+  depName: string,
+): boolean {
+  let current = path.dirname(path.resolve(projectDir));
+  const resolvedRoot = path.resolve(workspaceRoot);
+
+  while (current === resolvedRoot || current.startsWith(`${resolvedRoot}${path.sep}`)) {
+    const pkgPath = path.join(current, "package.json");
+    if (existsSync(pkgPath)) {
+      const pkg = readPackageJson(pkgPath);
+      if (pkg && hasDependency(pkg, depName)) {
+        return true;
+      }
+    }
+    if (current === resolvedRoot) {
+      break;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      break;
+    }
+    current = parent;
+  }
+  return false;
+}
+
+function safeReadXmlFile(filePath: string): string | undefined {
+  try {
+    if (!existsSync(filePath)) {
+      return undefined;
+    }
+    return readFileSync(filePath, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+function isWithinDir(candidatePath: string, dirPath: string): boolean {
+  const rel = path.relative(path.resolve(dirPath), path.resolve(candidatePath));
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
 /**
  * Infers safe, parameterized coverage test commands for detected Node/TS and .NET projects.
  */
@@ -322,6 +410,32 @@ export function detectRunnerCommands(
 ): RunnerCommand[] {
   const resolvedRoot = path.resolve(workspaceRoot);
   const commands: RunnerCommand[] = [];
+  const dotnetTier = new Map<RunnerCommand, number>();
+
+  const knownTestCsprojPaths = new Set<string>();
+  let anyCsprojExistsOnDisk = false;
+  for (const project of projects) {
+    if (project.ecosystem !== "dotnet") {
+      continue;
+    }
+    const projectDir =
+      project.path === "." ? resolvedRoot : path.resolve(resolvedRoot, project.path);
+    for (const manifest of project.manifests) {
+      if (!manifest.endsWith(".csproj")) {
+        continue;
+      }
+      const absPath = path.join(projectDir, manifest);
+      const xml = safeReadXmlFile(absPath);
+      if (xml !== undefined) {
+        anyCsprojExistsOnDisk = true;
+      }
+      if (isDotNetTestCsproj(manifest, xml)) {
+        const relCsproj =
+          project.path === "." ? manifest : toPosixPath(path.posix.join(project.path, manifest));
+        knownTestCsprojPaths.add(relCsproj.toLowerCase());
+      }
+    }
+  }
 
   for (const project of projects) {
     const projectDir =
@@ -337,18 +451,39 @@ export function detectRunnerCommands(
         continue;
       }
 
-      if (hasDependency(pkg, "vitest") || scriptsMention(pkg, "vitest")) {
+      const nestedVitestConfig = findRunnerConfigInTestSubdir(projectDir, "vitest");
+      const hasVitestConfig =
+        findRunnerConfigInDir(projectDir, "vitest") !== null || nestedVitestConfig !== null;
+      const nestedJestConfig = findRunnerConfigInTestSubdir(projectDir, "jest");
+      const hasJestConfig =
+        findRunnerConfigInDir(projectDir, "jest") !== null || nestedJestConfig !== null;
+
+      if (
+        hasDependency(pkg, "vitest") ||
+        scriptsMention(pkg, "vitest") ||
+        (hasVitestConfig && hasAncestorDependency(resolvedRoot, projectDir, "vitest"))
+      ) {
+        const args = nestedVitestConfig
+          ? ["vitest", "run", "--coverage", "--config", nestedVitestConfig]
+          : ["vitest", "run", "--coverage"];
         commands.push({
           command: "npx",
-          args: ["vitest", "run", "--coverage"],
+          args,
           cwd: projectDir,
           ecosystem: "node-ts",
           label: `Vitest coverage (${project.name})`,
         });
-      } else if (hasDependency(pkg, "jest") || scriptsMention(pkg, "jest")) {
+      } else if (
+        hasDependency(pkg, "jest") ||
+        scriptsMention(pkg, "jest") ||
+        (hasJestConfig && hasAncestorDependency(resolvedRoot, projectDir, "jest"))
+      ) {
+        const args = nestedJestConfig
+          ? ["jest", "--coverage", "--config", nestedJestConfig]
+          : ["jest", "--coverage"];
         commands.push({
           command: "npx",
-          args: ["jest", "--coverage"],
+          args,
           cwd: projectDir,
           ecosystem: "node-ts",
           label: `Jest coverage (${project.name})`,
@@ -362,34 +497,95 @@ export function detectRunnerCommands(
           ecosystem: "node-ts",
           label: `c8 coverage (${project.name})`,
         });
+      } else if (scriptsMentionNodeTest(pkg)) {
+        commands.push({
+          command: "node",
+          args: ["--test", "--experimental-test-coverage"],
+          cwd: projectDir,
+          ecosystem: "node-ts",
+          label: `Node test coverage (${project.name})`,
+        });
       }
       continue;
     }
 
     if (project.ecosystem === "dotnet") {
-      const slnManifest = project.manifests.find((m) => m.endsWith(".sln"));
-      const csprojManifest = project.manifests.find((m) => m.endsWith(".csproj"));
-      const target = slnManifest ?? csprojManifest;
-      const args = target
-        ? ["test", target, "--collect:XPlat Code Coverage"]
-        : ["test", "--collect:XPlat Code Coverage"];
+      const slnManifests = project.manifests.filter((m) => m.endsWith(".sln"));
+      if (slnManifests.length > 0) {
+        for (const slnManifest of slnManifests) {
+          const slnAbsPath = path.join(projectDir, slnManifest);
+          const slnContent = safeReadXmlFile(slnAbsPath);
+          let slnHasTests = !anyCsprojExistsOnDisk;
+          if (!slnHasTests && knownTestCsprojPaths.size > 0) {
+            if (slnContent !== undefined) {
+              const relSln =
+                project.path === "."
+                  ? slnManifest
+                  : toPosixPath(path.posix.join(project.path, slnManifest));
+              const memberRefs = parseSlnProjectReferences(relSln, slnContent);
+              if (memberRefs.length > 0) {
+                slnHasTests = memberRefs.some((member) =>
+                  knownTestCsprojPaths.has(member.toLowerCase()),
+                );
+              }
+            }
+            if (!slnHasTests) {
+              for (const testRel of knownTestCsprojPaths) {
+                const testAbs = path.resolve(resolvedRoot, testRel);
+                if (isWithinDir(testAbs, projectDir)) {
+                  slnHasTests = true;
+                  break;
+                }
+              }
+            }
+          }
 
-      commands.push({
-        command: "dotnet",
-        args,
-        cwd: projectDir,
-        ecosystem: "dotnet",
-        label: `dotnet test coverage (${project.name})`,
-      });
+          const cmd: RunnerCommand = {
+            command: "dotnet",
+            args: ["test", slnManifest, "--collect:XPlat Code Coverage"],
+            cwd: projectDir,
+            ecosystem: "dotnet",
+            label: `dotnet test coverage (${project.name})`,
+          };
+          dotnetTier.set(cmd, slnHasTests ? 0 : 2);
+          commands.push(cmd);
+        }
+        continue;
+      }
+
+      const csprojManifests = project.manifests.filter((m) => m.endsWith(".csproj"));
+      for (const csprojManifest of csprojManifests) {
+        const xml = safeReadXmlFile(path.join(projectDir, csprojManifest));
+        if (!isDotNetTestCsproj(csprojManifest, xml)) {
+          continue;
+        }
+        const csprojName = path.basename(csprojManifest, ".csproj");
+        const cmd: RunnerCommand = {
+          command: "dotnet",
+          args: ["test", csprojManifest, "--collect:XPlat Code Coverage"],
+          cwd: projectDir,
+          ecosystem: "dotnet",
+          label: `dotnet test coverage (${csprojName})`,
+        };
+        dotnetTier.set(cmd, 1);
+        commands.push(cmd);
+      }
     }
   }
 
-  // Sort so solution-level .NET commands precede nested .csproj commands, then shallower paths first.
+  // Sort so `.sln` files covering test projects precede dedicated test `.csproj` projects,
+  // which in turn precede test-less `.sln` files (when tests live outside the `.sln`).
   commands.sort((a, b) => {
-    const aIsSln = a.ecosystem === "dotnet" && a.args.some((arg) => arg.endsWith(".sln"));
-    const bIsSln = b.ecosystem === "dotnet" && b.args.some((arg) => arg.endsWith(".sln"));
-    if (aIsSln !== bIsSln) {
-      return aIsSln ? -1 : 1;
+    const aTier = dotnetTier.get(a);
+    const bTier = dotnetTier.get(b);
+    if (aTier !== undefined && bTier !== undefined && aTier !== bTier) {
+      return aTier - bTier;
+    }
+    if (aTier !== undefined && bTier === undefined) {
+      return -1;
+    }
+    if (aTier === undefined && bTier !== undefined) {
+      return 1;
     }
     const aDepth = path.relative(resolvedRoot, a.cwd).split(path.sep).filter(Boolean).length;
     const bDepth = path.relative(resolvedRoot, b.cwd).split(path.sep).filter(Boolean).length;

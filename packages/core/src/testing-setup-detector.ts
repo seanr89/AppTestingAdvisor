@@ -7,7 +7,20 @@ import type {
 } from "@ata/shared";
 import type { DetectedProject, DiscoveredReport, ExcludedSourceFile } from "./detector.js";
 import { toPosixPath } from "./exclusions.js";
-import { isTestFile } from "./test-linker.js";
+import {
+  ancestorPropsMentionCoverage,
+  collectTransitiveProjectReferences,
+  findImmediateTestSubdirs,
+  hasDotNetCoverageCollector,
+  hasTestDirectorySegment,
+  isDotNetTestCsproj,
+  isDotNetTestSupportCsproj,
+  isNodeTestOnlyProject,
+  parseCsprojProjectReferences,
+  parseSlnProjectReferences,
+  resolveContainedRelativePosix,
+} from "./project-layout.js";
+import { isTestFile, linkTestFiles } from "./test-linker.js";
 
 const NODE_TEST_RUNNER_DEPS = new Set([
   "vitest",
@@ -52,13 +65,6 @@ const NODE_COVERAGE_CONFIG_RE =
   /^(?:vitest|jest)\.config\.[cm]?[jt]s$|^vitest\.workspace\.[cm]?[jt]s$|^\.(?:c8rc|nycrc)(?:\.(?:json|ya?ml|c?js))?$/i;
 
 const JS_TS_EXT_RE = /\.(?:[cm]?[tj]sx?)$/i;
-
-const DOTNET_TEST_CSPROJ_NAME_RE = /(?:\.|^)(?:tests?|specs?|xunit|nunit|mstest)\.csproj$/i;
-const DOTNET_IS_TEST_PROJECT_RE = /<IsTestProject>\s*true\s*<\/IsTestProject>/i;
-const DOTNET_TEST_PACKAGE_RE =
-  /<(?:PackageReference|PackageVersion)\b[^>]*\bInclude\s*=\s*["'](?:xunit|xunit\.v3|nunit|MSTest\.TestFramework|MSTest|Microsoft\.NET\.Test\.Sdk|TUnit)["']/i;
-const DOTNET_COVERAGE_PACKAGE_RE =
-  /<(?:PackageReference|PackageVersion)\b[^>]*\bInclude\s*=\s*["'](?:coverlet\.collector|coverlet\.msbuild|Microsoft\.CodeCoverage|AltCover|FineCodeCoverage)["']/i;
 
 const CI_TEST_STEP_RE =
   /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test(?::[\w-]+)?\b|\b(?:vitest|jest|mocha)\b|\bdotnet\s+test\b|\bmake\s+(?:-\w+\s+)*(?:test|check)\b|\bnode\s+(?:--[\w-]+\s+)*--test\b/i;
@@ -211,6 +217,69 @@ function isWorkspaceContainer(projectDir: string, pkg: PackageJsonShape): boolea
   return existsSync(path.join(projectDir, "pnpm-workspace.yaml"));
 }
 
+function hasFileDependencyTarget(
+  projectPath: string,
+  pkg: PackageJsonShape,
+  targetProjectPath: string,
+): boolean {
+  const baseDir = projectPath === "." ? "" : projectPath;
+  const normalizedTarget = toPosixPath(targetProjectPath).replace(/^\/+|\/+$/g, "");
+  for (const section of [pkg.dependencies, pkg.devDependencies]) {
+    if (typeof section !== "object" || section === null || Array.isArray(section)) {
+      continue;
+    }
+    for (const rawValue of Object.values(section)) {
+      if (typeof rawValue !== "string") {
+        continue;
+      }
+      const trimmed = rawValue.trim();
+      if (!/^file:/i.test(trimmed)) {
+        continue;
+      }
+      const fileSpec = trimmed.slice("file:".length);
+      const resolved = resolveContainedRelativePosix(baseDir, fileSpec);
+      if (resolved !== null && resolved === normalizedTarget) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasCoverageConfigInProjectOrTestDirs(projectDir: string): boolean {
+  if (hasCoverageConfigFile(projectDir)) {
+    return true;
+  }
+  for (const subdir of findImmediateTestSubdirs(projectDir)) {
+    if (hasCoverageConfigFile(subdir)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasNodeRunner(
+  deps: ReadonlySet<string>,
+  scripts: Readonly<Record<string, string>>,
+): boolean {
+  if ([...NODE_TEST_RUNNER_DEPS].some((dep) => deps.has(dep))) {
+    return true;
+  }
+  return Object.values(scripts).some((value) => NODE_RUNNER_SCRIPT_RE.test(value));
+}
+
+interface NodeProjectInfo {
+  project: DetectedProject;
+  projectDir: string;
+  pkg: PackageJsonShape;
+  deps: Set<string>;
+  scripts: Record<string, string>;
+  childNodeProjects: DetectedProject[];
+  isContainerWithChildren: boolean;
+  ownFiles: string[];
+  isTestOnly: boolean;
+}
+
 function detectNodeTsGaps(input: DetectTestingSetupGapsInput): TestingSetupGap[] {
   const { workspacePath, projects, sourceFiles, excludedFiles = [], reports = [] } = input;
   const nodeProjects = projects.filter(
@@ -239,39 +308,187 @@ function detectNodeTsGaps(input: DetectTestingSetupGapsInput): TestingSetupGap[]
   }
   const allNodeFilesList = [...allNodeFiles];
 
-  const gaps: TestingSetupGap[] = [];
+  const allProdJsTsFiles = allNodeFilesList.filter((file) => !isTestFile(file));
+  const allTestJsTsFiles = allNodeFilesList.filter((file) => isTestFile(file));
+  const linkedTestsMap =
+    allProdJsTsFiles.length > 0 && allTestJsTsFiles.length > 0
+      ? linkTestFiles(workspacePath, allProdJsTsFiles, allTestJsTsFiles)
+      : new Map<string, string[]>();
 
-  for (const project of nodeProjects) {
-    const projectDir =
-      project.path === "." ? workspacePath : path.resolve(workspacePath, project.path);
-    const pkg =
-      project.path === "." ? rootPkg : readJsonFile(path.join(projectDir, "package.json"));
-    if (!pkg) {
-      continue;
+  // First pass: load metadata and preliminary container/test-dir flags.
+  const preliminaryInfos = nodeProjects
+    .map((project) => {
+      const projectDir =
+        project.path === "." ? workspacePath : path.resolve(workspacePath, project.path);
+      const pkg =
+        project.path === "." ? rootPkg : readJsonFile(path.join(projectDir, "package.json"));
+      if (!pkg) {
+        return null;
+      }
+      const childNodeProjects = nodeProjects.filter(
+        (other) => other.path !== project.path && isUnderDir(other.path, project.path),
+      );
+      const isContainerWithChildren =
+        childNodeProjects.length > 0 && isWorkspaceContainer(projectDir, pkg);
+      const ownFiles = allNodeFilesList.filter((file) => {
+        if (!isUnderDir(file, project.path)) {
+          return false;
+        }
+        return !childNodeProjects.some((child) => isUnderDir(file, child.path));
+      });
+      return {
+        project,
+        projectDir,
+        pkg,
+        deps: collectDeps(pkg),
+        scripts: collectScripts(pkg),
+        childNodeProjects,
+        isContainerWithChildren,
+        ownFiles,
+      };
+    })
+    .filter((info): info is NonNullable<typeof info> => info !== null);
+
+  const hasOtherProductionProjects = preliminaryInfos.some(
+    (info) => !info.isContainerWithChildren && !hasTestDirectorySegment(info.project.path),
+  );
+
+  const projectInfos: NodeProjectInfo[] = preliminaryInfos.map((info) => ({
+    ...info,
+    isTestOnly: isNodeTestOnlyProject({
+      projectPath: info.project.path,
+      packageName: info.project.name,
+      pkg: info.pkg as Record<string, unknown>,
+      ownFiles: info.ownFiles,
+      testFilePredicate: isTestFile,
+      isWorkspaceContainer: info.isContainerWithChildren,
+      hasOtherProductionProjects,
+    }),
+  }));
+
+  const prodInfos = projectInfos.filter((info) => !info.isTestOnly);
+  const testOnlyInfos = projectInfos.filter((info) => info.isTestOnly);
+
+  // Associate test-only companion projects with production projects they cover.
+  const companionsByProdPath = new Map<string, NodeProjectInfo[]>();
+  const associatedProdsByTestPath = new Map<string, NodeProjectInfo[]>();
+
+  const linkCompanion = (prodInfo: NodeProjectInfo, testInfo: NodeProjectInfo): void => {
+    let prodList = companionsByProdPath.get(prodInfo.project.path);
+    if (!prodList) {
+      prodList = [];
+      companionsByProdPath.set(prodInfo.project.path, prodList);
+    }
+    if (!prodList.includes(testInfo)) {
+      prodList.push(testInfo);
     }
 
-    const projectDeps = collectDeps(pkg);
+    let testList = associatedProdsByTestPath.get(testInfo.project.path);
+    if (!testList) {
+      testList = [];
+      associatedProdsByTestPath.set(testInfo.project.path, testList);
+    }
+    if (!testList.includes(prodInfo)) {
+      testList.push(prodInfo);
+    }
+  };
+
+  for (const testInfo of testOnlyInfos) {
+    // 1. Direct nesting under the deepest non-container production project.
+    const enclosingProd = prodInfos
+      .filter(
+        (prod) =>
+          !prod.isContainerWithChildren &&
+          prod.project.path !== testInfo.project.path &&
+          isUnderDir(testInfo.project.path, prod.project.path),
+      )
+      .sort((a, b) => b.project.path.length - a.project.path.length)[0];
+    if (enclosingProd) {
+      linkCompanion(enclosingProd, testInfo);
+    }
+
+    // 2. Package dependency or file: dependency pointing at a production project.
+    for (const prod of prodInfos) {
+      if (prod.isContainerWithChildren) {
+        continue;
+      }
+      const lowerProdName = prod.project.name.toLowerCase();
+      if (
+        (lowerProdName.length > 0 && testInfo.deps.has(lowerProdName)) ||
+        hasFileDependencyTarget(testInfo.project.path, testInfo.pkg, prod.project.path)
+      ) {
+        linkCompanion(prod, testInfo);
+      }
+    }
+
+    // 3. Test files inside the companion project statically linked to production source files.
+    for (const prod of prodInfos) {
+      if (prod.isContainerWithChildren) {
+        continue;
+      }
+      const prodSourceFiles = prod.ownFiles.filter((file) => !isTestFile(file));
+      const hasLink = prodSourceFiles.some((sourceFile) => {
+        const linked = linkedTestsMap.get(sourceFile);
+        return linked?.some((testFile) => isUnderDir(testFile, testInfo.project.path)) ?? false;
+      });
+      if (hasLink) {
+        linkCompanion(prod, testInfo);
+      }
+    }
+  }
+
+  const gaps: TestingSetupGap[] = [];
+  const emittedGapIds = new Set<string>();
+  const pushGap = (gap: TestingSetupGap): void => {
+    if (!emittedGapIds.has(gap.id)) {
+      emittedGapIds.add(gap.id);
+      gaps.push(gap);
+    }
+  };
+
+  for (const info of prodInfos) {
+    const { project, projectDir, deps: projectDeps, scripts: projectScripts } = info;
+    const companions = companionsByProdPath.get(project.path) ?? [];
+
     const combinedDeps = new Set<string>([...rootDeps, ...projectDeps]);
-    const projectScripts = collectScripts(pkg);
+    const combinedScripts: Record<string, string> = {};
+    if (project.path !== ".") {
+      Object.assign(combinedScripts, rootScripts);
+    }
+    Object.assign(combinedScripts, projectScripts);
+    for (const companion of companions) {
+      for (const dep of companion.deps) {
+        combinedDeps.add(dep);
+      }
+      for (const [key, value] of Object.entries(companion.scripts)) {
+        if (combinedScripts[key] === undefined || combinedScripts[key].length === 0) {
+          combinedScripts[key] = value;
+        }
+      }
+    }
     const combinedScriptValues = [
       ...Object.values(projectScripts),
       ...(project.path === "." ? [] : Object.values(rootScripts)),
+      ...companions.flatMap((companion) => Object.values(companion.scripts)),
     ];
-
-    const childNodeProjects = nodeProjects.filter(
-      (other) => other.path !== project.path && isUnderDir(other.path, project.path),
-    );
-    const isContainerWithChildren =
-      childNodeProjects.length > 0 && isWorkspaceContainer(projectDir, pkg);
 
     // 1. Missing or placeholder test script.
     const testScript = projectScripts.test;
     const hasAltTestScript = Object.entries(projectScripts).some(
       ([key, value]) => key.startsWith("test:") && value.length > 0,
     );
+    const companionHasRealTestScript = companions.some((companion) => {
+      const cTest = companion.scripts.test;
+      if (cTest && cTest.length > 0 && !isPlaceholderTestScript(cTest)) {
+        return true;
+      }
+      return Object.entries(companion.scripts).some(
+        ([key, value]) => key.startsWith("test:") && value.length > 0,
+      );
+    });
 
-    if (testScript && isPlaceholderTestScript(testScript)) {
-      gaps.push(
+    if (testScript && isPlaceholderTestScript(testScript) && !companionHasRealTestScript) {
+      pushGap(
         makeGap(
           project.path,
           project.name,
@@ -283,8 +500,12 @@ function detectNodeTsGaps(input: DetectTestingSetupGapsInput): TestingSetupGap[]
           "node-ts",
         ),
       );
-    } else if ((!testScript || testScript.length === 0) && !hasAltTestScript) {
-      gaps.push(
+    } else if (
+      (!testScript || testScript.length === 0) &&
+      !hasAltTestScript &&
+      !companionHasRealTestScript
+    ) {
+      pushGap(
         makeGap(
           project.path,
           project.name,
@@ -302,7 +523,7 @@ function detectNodeTsGaps(input: DetectTestingSetupGapsInput): TestingSetupGap[]
     const hasRunnerDep = [...NODE_TEST_RUNNER_DEPS].some((dep) => combinedDeps.has(dep));
     const hasRunnerScript = combinedScriptValues.some((value) => NODE_RUNNER_SCRIPT_RE.test(value));
     if (!hasRunnerDep && !hasRunnerScript) {
-      gaps.push(
+      pushGap(
         makeGap(
           project.path,
           project.name,
@@ -317,19 +538,25 @@ function detectNodeTsGaps(input: DetectTestingSetupGapsInput): TestingSetupGap[]
     }
 
     // 3. Missing test files (skip workspace containers with child node-ts projects).
-    if (!isContainerWithChildren) {
-      const ownFiles = allNodeFilesList.filter((file) => {
-        if (!isUnderDir(file, project.path)) {
-          return false;
-        }
-        return !childNodeProjects.some((child) => isUnderDir(file, child.path));
-      });
-      const testFiles = ownFiles.filter((file) => isTestFile(file));
-      const nonTestFiles = ownFiles.filter((file) => !isTestFile(file));
-      const isLeafProject = childNodeProjects.length === 0;
+    if (!info.isContainerWithChildren) {
+      const ownTestFiles = info.ownFiles.filter((file) => isTestFile(file));
+      const nonTestFiles = info.ownFiles.filter((file) => !isTestFile(file));
+      const companionTestFileCount = companions.reduce(
+        (sum, companion) => sum + companion.ownFiles.filter((file) => isTestFile(file)).length,
+        0,
+      );
+      const hasExternalLinkedTest = nonTestFiles.some(
+        (sourceFile) => (linkedTestsMap.get(sourceFile)?.length ?? 0) > 0,
+      );
+      const isLeafProject = info.childNodeProjects.length === 0;
 
-      if ((nonTestFiles.length > 0 || isLeafProject) && testFiles.length === 0) {
-        gaps.push(
+      if (
+        (nonTestFiles.length > 0 || isLeafProject) &&
+        ownTestFiles.length === 0 &&
+        companionTestFileCount === 0 &&
+        !hasExternalLinkedTest
+      ) {
+        pushGap(
           makeGap(
             project.path,
             project.name,
@@ -351,13 +578,122 @@ function detectNodeTsGaps(input: DetectTestingSetupGapsInput): TestingSetupGap[]
         projectScripts["test:coverage"].length > 0) ||
       (rootScripts.coverage !== undefined && rootScripts.coverage.length > 0) ||
       (rootScripts["test:coverage"] !== undefined && rootScripts["test:coverage"].length > 0) ||
+      companions.some(
+        (companion) =>
+          (companion.scripts.coverage !== undefined && companion.scripts.coverage.length > 0) ||
+          (companion.scripts["test:coverage"] !== undefined &&
+            companion.scripts["test:coverage"].length > 0),
+      ) ||
       combinedScriptValues.some((value) => NODE_COVERAGE_SCRIPT_RE.test(value));
     const hasCoverageDep = [...NODE_COVERAGE_DEPS].some((dep) => combinedDeps.has(dep));
     const hasConfigCoverage =
-      hasCoverageConfigFile(projectDir) || (project.path !== "." && rootHasCoverageConfigFile);
+      hasCoverageConfigInProjectOrTestDirs(projectDir) ||
+      companions.some((companion) => hasCoverageConfigInProjectOrTestDirs(companion.projectDir)) ||
+      (project.path !== "." && rootHasCoverageConfigFile);
 
     if (!hasCoverageScript && !hasCoverageDep && !hasConfigCoverage && !hasNodeCoverageReport) {
-      gaps.push(
+      const prodOwnsRunner = hasNodeRunner(projectDeps, projectScripts);
+      const runnerCompanions = companions.filter((companion) =>
+        hasNodeRunner(companion.deps, companion.scripts),
+      );
+      const targetInfo =
+        !prodOwnsRunner && runnerCompanions.length === 1 && runnerCompanions[0] !== undefined
+          ? runnerCompanions[0]
+          : info;
+
+      pushGap(
+        makeGap(
+          targetInfo.project.path,
+          targetInfo.project.name,
+          "missing-coverage-config",
+          "medium",
+          "Missing coverage configuration",
+          `Project "${targetInfo.project.name}" does not configure a code coverage tool or coverage script.`,
+          'Install "@vitest/coverage-v8" (or "c8"/"nyc") and add a "test:coverage" script (e.g. "vitest run --coverage").',
+          "node-ts",
+        ),
+      );
+    }
+  }
+
+  // Test-only companion projects: never flag `missing-test-files`, avoid duplicating gaps owned
+  // by an enclosing or associated production project, and still surface explicit placeholders.
+  for (const testInfo of testOnlyInfos) {
+    const { project, deps: projectDeps, scripts: projectScripts } = testInfo;
+    const testScript = projectScripts.test;
+    if (testScript && isPlaceholderTestScript(testScript)) {
+      pushGap(
+        makeGap(
+          project.path,
+          project.name,
+          "placeholder-test-script",
+          "high",
+          "Placeholder test script",
+          `Project "${project.name}" has a placeholder "test" script ("${testScript}").`,
+          'Replace scripts.test in package.json with a real runner command such as "vitest run" or "node --test".',
+          "node-ts",
+        ),
+      );
+    }
+
+    const associatedProds = associatedProdsByTestPath.get(project.path) ?? [];
+    const hasEnclosingProject = projectInfos.some(
+      (other) =>
+        other.project.path !== project.path && isUnderDir(project.path, other.project.path),
+    );
+    if (associatedProds.length > 0 || hasEnclosingProject) {
+      continue;
+    }
+
+    const combinedDeps = new Set<string>([...rootDeps, ...projectDeps]);
+    const combinedScriptValues = [...Object.values(projectScripts), ...Object.values(rootScripts)];
+    const hasAltTestScript = Object.entries(projectScripts).some(
+      ([key, value]) => key.startsWith("test:") && value.length > 0,
+    );
+
+    if ((!testScript || testScript.length === 0) && !hasAltTestScript) {
+      pushGap(
+        makeGap(
+          project.path,
+          project.name,
+          "missing-test-script",
+          "high",
+          "Missing test script",
+          `Project "${project.name}" has no "test" script configured in package.json.`,
+          'Add a "test" script in package.json (e.g. "test": "vitest run" or "node --test").',
+          "node-ts",
+        ),
+      );
+    }
+
+    if (!hasNodeRunner(combinedDeps, { ...rootScripts, ...projectScripts })) {
+      pushGap(
+        makeGap(
+          project.path,
+          project.name,
+          "missing-test-runner",
+          "high",
+          "Missing test runner",
+          `Project "${project.name}" has no recognized test runner installed or referenced in scripts.`,
+          'Install a test runner such as Vitest ("pnpm add -D vitest") or Jest, or configure "node --test".',
+          "node-ts",
+        ),
+      );
+    }
+
+    const hasCoverageScript =
+      (projectScripts.coverage !== undefined && projectScripts.coverage.length > 0) ||
+      (projectScripts["test:coverage"] !== undefined &&
+        projectScripts["test:coverage"].length > 0) ||
+      (rootScripts.coverage !== undefined && rootScripts.coverage.length > 0) ||
+      (rootScripts["test:coverage"] !== undefined && rootScripts["test:coverage"].length > 0) ||
+      combinedScriptValues.some((value) => NODE_COVERAGE_SCRIPT_RE.test(value));
+    const hasCoverageDep = [...NODE_COVERAGE_DEPS].some((dep) => combinedDeps.has(dep));
+    const hasConfigCoverage =
+      hasCoverageConfigInProjectOrTestDirs(testInfo.projectDir) || rootHasCoverageConfigFile;
+
+    if (!hasCoverageScript && !hasCoverageDep && !hasConfigCoverage && !hasNodeCoverageReport) {
+      pushGap(
         makeGap(
           project.path,
           project.name,
@@ -380,49 +716,22 @@ interface InspectedCsproj {
   name: string;
   dirPath: string;
   isTestProject: boolean;
+  isTestSupportProject: boolean;
   hasCoverageCollector: boolean;
+  projectReferences: string[];
 }
 
-function ancestorPropsMentionCoverage(
-  workspacePath: string,
-  projectDir: string,
-  cache: Map<string, boolean>,
-): boolean {
-  const resolvedRoot = path.resolve(workspacePath);
-  let current = path.resolve(projectDir);
-
-  while (true) {
-    const cached = cache.get(current);
-    if (cached !== undefined) {
-      return cached;
-    }
-
-    let found = false;
-    for (const fileName of ["Directory.Packages.props", "Directory.Build.props"]) {
-      const content = readTextFile(path.join(current, fileName));
-      if (content !== null && DOTNET_COVERAGE_PACKAGE_RE.test(content)) {
-        found = true;
-        break;
-      }
-    }
-
-    if (found) {
-      cache.set(current, true);
-      return true;
-    }
-
-    if (current === resolvedRoot || !current.startsWith(resolvedRoot)) {
-      cache.set(current, false);
-      return false;
-    }
-
-    const parent = path.dirname(current);
-    if (parent === current) {
-      cache.set(current, false);
-      return false;
-    }
-    current = parent;
+function deriveDotNetSubprojectRoot(dirPath: string): string {
+  const normalized = toPosixPath(dirPath).replace(/^\/+|\/+$/g, "");
+  if (normalized.length === 0 || normalized === ".") {
+    return ".";
   }
+  const segments = normalized.split("/");
+  const srcIndex = segments.indexOf("src");
+  if (srcIndex > 0) {
+    return segments.slice(0, srcIndex).join("/");
+  }
+  return ".";
 }
 
 function detectDotNetGaps(input: DetectTestingSetupGapsInput): TestingSetupGap[] {
@@ -435,12 +744,35 @@ function detectDotNetGaps(input: DetectTestingSetupGapsInput): TestingSetupGap[]
   const hasDotNetCoverageReport = reports.some((report) => report.ecosystem === "dotnet");
   const propsCache = new Map<string, boolean>();
 
-  const slnDirs = dotnetProjects
+  const slnProjects = dotnetProjects
     .filter((project) => project.manifests.some((manifest) => manifest.endsWith(".sln")))
-    .map((project) => project.path)
-    .sort((a, b) => b.length - a.length);
+    .sort((a, b) => b.path.length - a.path.length);
+  const slnDirs = slnProjects.map((project) => project.path);
+
+  const slnMemberCsprojs = new Map<string, Set<string>>();
+  for (const slnProject of slnProjects) {
+    const projectDir =
+      slnProject.path === "." ? workspacePath : path.resolve(workspacePath, slnProject.path);
+    const members = slnMemberCsprojs.get(slnProject.path) ?? new Set<string>();
+    for (const manifest of slnProject.manifests) {
+      if (!manifest.endsWith(".sln")) {
+        continue;
+      }
+      const relSln =
+        slnProject.path === "."
+          ? manifest
+          : toPosixPath(path.posix.join(slnProject.path, manifest));
+      const content = readTextFile(path.join(projectDir, manifest)) ?? "";
+      for (const member of parseSlnProjectReferences(relSln, content)) {
+        members.add(member.toLowerCase());
+      }
+    }
+    slnMemberCsprojs.set(slnProject.path, members);
+  }
 
   const inspectedCsprojs: InspectedCsproj[] = [];
+  const refGraph = new Map<string, string[]>();
+
   for (const project of dotnetProjects) {
     const projectDir =
       project.path === "." ? workspacePath : path.resolve(workspacePath, project.path);
@@ -448,23 +780,26 @@ function detectDotNetGaps(input: DetectTestingSetupGapsInput): TestingSetupGap[]
       if (!manifest.endsWith(".csproj")) {
         continue;
       }
+      const projectPath =
+        project.path === "." ? manifest : toPosixPath(path.posix.join(project.path, manifest));
       const csprojAbsPath = path.join(projectDir, manifest);
       const xml = readTextFile(csprojAbsPath) ?? "";
-      const isTestProject =
-        DOTNET_TEST_CSPROJ_NAME_RE.test(manifest) ||
-        DOTNET_IS_TEST_PROJECT_RE.test(xml) ||
-        DOTNET_TEST_PACKAGE_RE.test(xml);
+      const isTestProject = isDotNetTestCsproj(manifest, xml);
+      const isTestSupportProject = isDotNetTestSupportCsproj(projectPath, xml);
       const hasCoverageCollector =
-        DOTNET_COVERAGE_PACKAGE_RE.test(xml) ||
+        hasDotNetCoverageCollector(xml) ||
         ancestorPropsMentionCoverage(workspacePath, projectDir, propsCache);
+      const projectReferences = parseCsprojProjectReferences(projectPath, xml);
 
+      refGraph.set(projectPath, projectReferences);
       inspectedCsprojs.push({
-        projectPath:
-          project.path === "." ? manifest : toPosixPath(path.posix.join(project.path, manifest)),
+        projectPath,
         name: path.basename(manifest, ".csproj"),
         dirPath: project.path,
         isTestProject,
+        isTestSupportProject,
         hasCoverageCollector,
+        projectReferences,
       });
     }
   }
@@ -473,31 +808,96 @@ function detectDotNetGaps(input: DetectTestingSetupGapsInput): TestingSetupGap[]
     return [];
   }
 
-  const groups = new Map<string, { name: string; csprojs: InspectedCsproj[] }>();
-  for (const csproj of inspectedCsprojs) {
-    const enclosingSlnDir = slnDirs.find((slnDir) => isUnderDir(csproj.dirPath, slnDir)) ?? ".";
-    let group = groups.get(enclosingSlnDir);
-    if (!group) {
-      const slnProject = dotnetProjects.find(
-        (p) => p.path === enclosingSlnDir && p.manifests.some((m) => m.endsWith(".sln")),
-      );
-      const groupName =
-        slnProject?.name ?? path.basename(path.resolve(workspacePath, enclosingSlnDir));
-      group = { name: groupName, csprojs: [] };
-      groups.set(enclosingSlnDir, group);
+  const allProductionCsprojs = inspectedCsprojs.filter(
+    (c) => !c.isTestProject && !c.isTestSupportProject,
+  );
+  if (allProductionCsprojs.length === 0) {
+    return [];
+  }
+
+  const allTestCsprojs = inspectedCsprojs.filter((c) => c.isTestProject);
+  const transitiveRefsByTest = new Map<string, Set<string>>();
+  for (const testCsproj of allTestCsprojs) {
+    const refs = collectTransitiveProjectReferences(testCsproj.projectPath, refGraph);
+    transitiveRefsByTest.set(
+      testCsproj.projectPath,
+      new Set([...refs].map((ref) => ref.toLowerCase())),
+    );
+  }
+
+  const resolveGroupPath = (csproj: InspectedCsproj): string => {
+    const lowerPath = csproj.projectPath.toLowerCase();
+    for (const slnProject of slnProjects) {
+      const members = slnMemberCsprojs.get(slnProject.path);
+      if (members?.has(lowerPath)) {
+        return slnProject.path;
+      }
     }
-    group.csprojs.push(csproj);
+    const enclosingSlnDir = slnDirs.find((slnDir) => isUnderDir(csproj.dirPath, slnDir));
+    if (enclosingSlnDir !== undefined) {
+      return enclosingSlnDir;
+    }
+    return deriveDotNetSubprojectRoot(csproj.dirPath);
+  };
+
+  const groups = new Map<string, { name: string; productionProjects: InspectedCsproj[] }>();
+  for (const csproj of allProductionCsprojs) {
+    const groupPath = resolveGroupPath(csproj);
+    let group = groups.get(groupPath);
+    if (!group) {
+      const slnProject = slnProjects.find((p) => p.path === groupPath);
+      const groupName =
+        slnProject?.name ??
+        path.basename(groupPath === "." ? workspacePath : path.resolve(workspacePath, groupPath));
+      group = { name: groupName, productionProjects: [] };
+      groups.set(groupPath, group);
+    }
+    group.productionProjects.push(csproj);
   }
 
   const gaps: TestingSetupGap[] = [];
   for (const [groupPath, group] of groups) {
-    const productionProjects = group.csprojs.filter((c) => !c.isTestProject);
-    if (productionProjects.length === 0) {
-      continue;
-    }
+    const prodPathLowerSet = new Set(
+      group.productionProjects.map((prod) => prod.projectPath.toLowerCase()),
+    );
+    const groupSlnMembers = slnMemberCsprojs.get(groupPath);
 
-    const testProjects = group.csprojs.filter((c) => c.isTestProject);
-    if (testProjects.length === 0) {
+    const associatedTests = allTestCsprojs.filter((testCsproj) => {
+      const testLower = testCsproj.projectPath.toLowerCase();
+
+      // 1. Direct or transitive `<ProjectReference>` link to any production project in the group.
+      const refs = transitiveRefsByTest.get(testCsproj.projectPath);
+      if (refs) {
+        for (const prodLower of prodPathLowerSet) {
+          if (refs.has(prodLower)) {
+            return true;
+          }
+        }
+      }
+
+      // 2. Explicit `.sln` membership.
+      if (groupSlnMembers?.has(testLower)) {
+        return true;
+      }
+
+      // 3. Same directory/solution group fallback (unless explicitly claimed by a deeper `.sln` group).
+      if (isUnderDir(testCsproj.dirPath, groupPath)) {
+        const deeperOwner = slnProjects.find(
+          (slnProject) =>
+            slnProject.path !== groupPath &&
+            slnProject.path.length > groupPath.length &&
+            isUnderDir(slnProject.path, groupPath) &&
+            (slnMemberCsprojs.get(slnProject.path)?.has(testLower) ?? false),
+        );
+        if (!deeperOwner) {
+          return true;
+        }
+      }
+
+      return false;
+    });
+
+    if (associatedTests.length === 0) {
       gaps.push(
         makeGap(
           groupPath,
@@ -505,7 +905,7 @@ function detectDotNetGaps(input: DetectTestingSetupGapsInput): TestingSetupGap[]
           "missing-dotnet-test-project",
           "high",
           "Missing .NET test project",
-          `.NET workspace "${group.name}" has ${productionProjects.length} application ${productionProjects.length === 1 ? "project" : "projects"} but no companion test project.`,
+          `.NET workspace "${group.name}" has ${group.productionProjects.length} application ${group.productionProjects.length === 1 ? "project" : "projects"} but no companion test project.`,
           "Create a test project (e.g. `dotnet new xunit -n MyApp.Tests`), add a ProjectReference, and install `coverlet.collector`.",
           "dotnet",
         ),
@@ -513,7 +913,7 @@ function detectDotNetGaps(input: DetectTestingSetupGapsInput): TestingSetupGap[]
       continue;
     }
 
-    const hasCollector = testProjects.some((c) => c.hasCoverageCollector);
+    const hasCollector = associatedTests.some((c) => c.hasCoverageCollector);
     if (!hasCollector && !hasDotNetCoverageReport) {
       gaps.push(
         makeGap(
@@ -522,7 +922,7 @@ function detectDotNetGaps(input: DetectTestingSetupGapsInput): TestingSetupGap[]
           "missing-dotnet-coverage-collector",
           "medium",
           "Missing .NET coverage collector",
-          `.NET workspace "${group.name}" has test ${testProjects.length === 1 ? "project" : "projects"} but no coverage collector package configured.`,
+          `.NET workspace "${group.name}" has test ${associatedTests.length === 1 ? "project" : "projects"} but no coverage collector package configured.`,
           'Add `coverlet.collector` to your test project (`dotnet add package coverlet.collector`) and run `dotnet test --collect:"XPlat Code Coverage"`.',
           "dotnet",
         ),

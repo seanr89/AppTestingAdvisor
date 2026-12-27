@@ -209,7 +209,15 @@ function selectRunnerCommand(
 
   if (request.projectPath !== undefined) {
     const resolvedProject = path.resolve(workspacePath, request.projectPath);
-    candidates = candidates.filter((cmd) => path.resolve(cmd.cwd) === resolvedProject);
+    const exactMatches = candidates.filter((cmd) => path.resolve(cmd.cwd) === resolvedProject);
+    if (exactMatches.length > 0) {
+      candidates = exactMatches;
+    } else {
+      candidates = candidates.filter((cmd) => {
+        const rel = path.relative(resolvedProject, path.resolve(cmd.cwd));
+        return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+      });
+    }
   }
 
   return candidates[0] ?? null;
