@@ -177,7 +177,7 @@ describe("exporters", () => {
     const analysis = makeWorkspaceAnalysis([lowRiskTs, cleanFile, highRiskDotnet]);
     const markdown = formatMarkdownChecklist(analysis);
 
-    expect(markdown).toContain("# AppTestingAdvisor Review Checklist");
+    expect(markdown).toContain("# TestBrief Review Checklist");
     expect(markdown).toContain("Workspace: **sample** | Branch: `feat/exporters`");
     expect(markdown).toContain("`.NET`");
     expect(markdown).toContain("`Node/TS`");

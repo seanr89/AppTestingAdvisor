@@ -1,10 +1,13 @@
 # Changelog
 
-All notable changes to **AppTestingAdvisor** are documented in this file.
+All notable changes to **TestBrief** (formerly AppTestingAdvisor) are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), organized by milestone and developer-experience additions.
 
 ## [Unreleased]
+
+### Changed
+* Renamed application branding from **AppTestingAdvisor** to **TestBrief** across the workbench UI, CLI, exported Markdown checklists, package metadata, and documentation ([#33](https://github.com/seanr89/AppTestingAdvisor/issues/33)). Kept `@ata/*` internal scope, `ata` CLI binary, `X-ATA-Token`/`ata_token` headers, and `~/.app-testing-advisor/workspaces.json` unchanged for backward compatibility.
 
 ### Added — Documentation & Agentic Support
 * Added root `AGENTS.md`, `CHANGELOG.md`, refreshed root `README.md`, and per-package READMEs ([#22](https://github.com/seanr89/AppTestingAdvisor/issues/22)).

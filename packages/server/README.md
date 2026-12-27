@@ -1,6 +1,6 @@
 # `@ata/server`
 
-Zero-dependency `node:http` API server for **AppTestingAdvisor**, bound strictly to `127.0.0.1`.
+Zero-dependency `node:http` API server for **TestBrief**, bound strictly to `127.0.0.1`.
 
 ## Endpoints
 

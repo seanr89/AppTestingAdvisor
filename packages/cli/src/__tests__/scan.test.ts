@@ -168,7 +168,7 @@ describe("ata scan CLI", () => {
 
     expect(cli.server).toBeUndefined();
     expect(cli.exitCode).toBe(1);
-    expect(stdout).toContain("# AppTestingAdvisor Review Checklist");
+    expect(stdout).toContain("# TestBrief Review Checklist");
     expect(stdout).toContain("- [ ]");
     expect(stdout).toContain("ts-app/src/admin-route.ts");
     expect(stdout).toContain("dotnet-api/src/DotNetApi/OrdersController.cs");

@@ -2,7 +2,7 @@
   "name": "@ata/core",
   "version": "0.1.0",
   "private": true,
-  "description": "Workspace detection, noise exclusions, coverage path rebasing, and stale-report detection for AppTestingAdvisor.",
+  "description": "Workspace detection, noise exclusions, coverage path rebasing, and stale-report detection for TestBrief.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

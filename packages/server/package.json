@@ -2,7 +2,7 @@
   "name": "@ata/server",
   "version": "0.1.0",
   "private": true,
-  "description": "Localhost HTTP API server (127.0.0.1) with Host/Origin/token security and workspace analyzer pipeline for AppTestingAdvisor.",
+  "description": "Localhost HTTP API server (127.0.0.1) with Host/Origin/token security and workspace analyzer pipeline for TestBrief.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

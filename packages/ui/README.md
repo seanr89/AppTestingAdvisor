@@ -1,6 +1,6 @@
 # `@ata/ui`
 
-Dark-mode engineering workbench UI for **AppTestingAdvisor**, built with React 19, Vite 6, Tailwind CSS v4, and TanStack Table.
+Dark-mode engineering workbench UI for **TestBrief**, built with React 19, Vite 6, Tailwind CSS v4, and TanStack Table.
 
 ## Key Design Rule
 

@@ -2,7 +2,7 @@
   "name": "@ata/cli",
   "version": "0.1.0",
   "private": true,
-  "description": "Local CLI launcher (ata) for AppTestingAdvisor.",
+  "description": "Local CLI launcher (ata) for TestBrief.",
   "type": "module",
   "bin": {
     "ata": "./dist/cli.js"

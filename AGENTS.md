@@ -1,10 +1,10 @@
 # AGENTS.md — Repository Guide for Coding Agents
 
-Concise operational context, architectural invariants, commands, and workflows for AI coding agents working in **AppTestingAdvisor**.
+Concise operational context, architectural invariants, commands, and workflows for AI coding agents working in **TestBrief**.
 
 ## Project Overview
 
-AppTestingAdvisor is a local-first engineering workbench (CLI + Browser Web GUI) that reviews **Node.js / TypeScript** and **.NET (C#)** repositories, identifies high-risk testing blind spots (untested error paths, partial branches, zero-coverage exports, uncovered diff lines, and surviving boundary mutants), and exports Markdown checklists or compact coding-agent prompts.
+TestBrief is a local-first engineering workbench (CLI + Browser Web GUI) that reviews **Node.js / TypeScript** and **.NET (C#)** repositories, identifies high-risk testing blind spots (untested error paths, partial branches, zero-coverage exports, uncovered diff lines, and surviving boundary mutants), and exports Markdown checklists or compact coding-agent prompts.
 
 * **Stack:** `pnpm` 9+ monorepo, Node.js 24+, TypeScript 5.9 (`NodeNext` ESM, strict), Zod 3, Vitest 3, Biome 2.6, React 19 + Vite 6 + Tailwind CSS v4 + TanStack Table, .NET 9/10 SDK (`Microsoft.CodeAnalysis.CSharp` 5.0).
 * **Zero cloud runtime:** Everything executes locally on `127.0.0.1` against repositories on disk.
@@ -80,7 +80,7 @@ pnpm --filter @ata/core test
 1. Edit `packages/shared/src/schema.ts` (and `transport.ts` if API payloads change) keeping Zod v3/v4 compatibility (two-arg `z.record(z.string(), ...)`).
 2. Rebuild `@ata/shared`, update downstream producers/consumers, and run `make check`.
 
-### Self-Reviewing Changes with AppTestingAdvisor
+### Self-Reviewing Changes with TestBrief
 ```bash
 make -s scan REPO=. DIFF=1 BASE=main FORMAT=markdown
 ```

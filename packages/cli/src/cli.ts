@@ -40,7 +40,7 @@ export const DEFAULT_PORT = 4173;
 
 export function formatHelpText(): string {
   return [
-    "AppTestingAdvisor (ata) — Local coverage & blind-spot review workbench",
+    "TestBrief (ata) — Local coverage & blind-spot review workbench",
     "",
     "Usage:",
     "  ata [repo-path] [options]",
@@ -195,7 +195,7 @@ export async function runCli(
       : {}),
   });
 
-  writeLine(`AppTestingAdvisor listening on ${server.bootstrapUrl}`);
+  writeLine(`TestBrief listening on ${server.bootstrapUrl}`);
   if (args.workspacePath) {
     writeLine(`Active workspace: ${args.workspacePath}`);
   }

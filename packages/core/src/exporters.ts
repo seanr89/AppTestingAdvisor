@@ -276,9 +276,9 @@ export function formatMarkdownChecklist(
   const lines: string[] = [];
 
   if (normalizedTarget !== undefined) {
-    lines.push(`# AppTestingAdvisor Review Checklist — \`${normalizedTarget}\``);
+    lines.push(`# TestBrief Review Checklist — \`${normalizedTarget}\``);
   } else {
-    lines.push("# AppTestingAdvisor Review Checklist");
+    lines.push("# TestBrief Review Checklist");
   }
   lines.push("");
 
