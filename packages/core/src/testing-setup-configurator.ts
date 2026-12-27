@@ -10,6 +10,15 @@ import {
 import path from "node:path";
 import type { Ecosystem, TestingSetupGapCategory } from "@ata/shared";
 import { toPosixPath } from "./exclusions.js";
+import {
+  collectTransitiveProjectReferences,
+  findNestedTestDirs,
+  hasDotNetCoverageCollector,
+  isDotNetTestCsproj,
+  isDotNetTestSupportCsproj,
+  parseCsprojProjectReferences,
+  parseSlnProjectReferences,
+} from "./project-layout.js";
 
 const DEFAULT_VITEST_VERSION = "^3.2.7";
 const DEFAULT_COVERLET_VERSION = "6.0.4";
@@ -35,13 +44,6 @@ const PLACEHOLDER_TEST_SCRIPT_PATTERNS: readonly RegExp[] = [
   /^exit\s+0$/i,
   /^true$/i,
 ];
-
-const DOTNET_TEST_CSPROJ_NAME_RE = /(?:\.|^)(?:tests?|specs?|xunit|nunit|mstest)\.csproj$/i;
-const DOTNET_IS_TEST_PROJECT_RE = /<IsTestProject>\s*true\s*<\/IsTestProject>/i;
-const DOTNET_TEST_PACKAGE_RE =
-  /<(?:PackageReference|PackageVersion)\b[^>]*\bInclude\s*=\s*["'](?:xunit|xunit\.v3|nunit|MSTest\.TestFramework|MSTest|Microsoft\.NET\.Test\.Sdk|TUnit)["']/i;
-const DOTNET_COVERAGE_PACKAGE_RE =
-  /<(?:PackageReference|PackageVersion)\b[^>]*\bInclude\s*=\s*["'](?:coverlet\.collector|coverlet\.msbuild|Microsoft\.CodeCoverage|AltCover|FineCodeCoverage)["']/i;
 
 export class UnsafeSetupPathError extends Error {
   constructor(message: string) {
@@ -234,23 +236,59 @@ function ensureScripts(pkg: PackageJsonRecord): Record<string, string> {
   return pkg.scripts;
 }
 
+function collectContextPackages(workspacePath: string, projectDir: string): PackageJsonRecord[] {
+  const packages: PackageJsonRecord[] = [];
+  const seen = new Set<string>();
+  const resolvedRoot = path.resolve(workspacePath);
+  const resolvedProject = path.resolve(projectDir);
+
+  const addIfPresent = (dir: string): void => {
+    const pkgPath = path.join(dir, "package.json");
+    if (seen.has(pkgPath)) {
+      return;
+    }
+    seen.add(pkgPath);
+    const pkg = readOptionalPackageJson(pkgPath);
+    if (pkg) {
+      packages.push(pkg);
+    }
+  };
+
+  let current = path.dirname(resolvedProject);
+  while (current === resolvedRoot || current.startsWith(`${resolvedRoot}${path.sep}`)) {
+    addIfPresent(current);
+    if (current === resolvedRoot) {
+      break;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      break;
+    }
+    current = parent;
+  }
+
+  for (const nestedTestDir of findNestedTestDirs(resolvedProject)) {
+    addIfPresent(nestedTestDir);
+  }
+
+  return packages;
+}
+
 function hasAnyKnownRunner(
   pkg: PackageJsonRecord,
-  rootPkg: PackageJsonRecord | null,
+  contextPkgs: readonly PackageJsonRecord[],
 ): "jest" | "mocha" | "vitest" | "node-test" | null {
-  if (hasPackageDep(pkg, "vitest") || hasPackageDep(rootPkg, "vitest")) {
+  const allPkgs = [pkg, ...contextPkgs];
+  if (allPkgs.some((p) => hasPackageDep(p, "vitest"))) {
     return "vitest";
   }
-  if (hasPackageDep(pkg, "jest") || hasPackageDep(rootPkg, "jest")) {
+  if (allPkgs.some((p) => hasPackageDep(p, "jest"))) {
     return "jest";
   }
-  if (hasPackageDep(pkg, "mocha") || hasPackageDep(rootPkg, "mocha")) {
+  if (allPkgs.some((p) => hasPackageDep(p, "mocha"))) {
     return "mocha";
   }
-  if (
-    anyScriptMatches(pkg, /\bnode\s+(?:--[\w-]+\s+)*--test\b/i) ||
-    anyScriptMatches(rootPkg, /\bnode\s+(?:--[\w-]+\s+)*--test\b/i)
-  ) {
+  if (allPkgs.some((p) => anyScriptMatches(p, /\bnode\s+(?:--[\w-]+\s+)*--test\b/i))) {
     return "node-test";
   }
   return null;
@@ -309,14 +347,11 @@ function findFilesRecursive(dir: string, predicate: (absPath: string) => boolean
 function configureNodeTestScript(input: ConfigureTestingSetupInput): ConfigureTestingSetupResult {
   const projectDir = resolveContainedPath(input.workspacePath, input.projectPath);
   const pkgPath = path.join(projectDir, "package.json");
-  const rootPkg =
-    input.projectPath === "."
-      ? null
-      : readOptionalPackageJson(path.join(path.resolve(input.workspacePath), "package.json"));
+  const contextPkgs = collectContextPackages(input.workspacePath, projectDir);
   const pkg = readPackageJson(pkgPath);
   const scripts = ensureScripts(pkg);
 
-  const detectedRunner = hasAnyKnownRunner(pkg, rootPkg);
+  const detectedRunner = hasAnyKnownRunner(pkg, contextPkgs);
   let testCmd = "vitest run";
   let addedVitest = false;
 
@@ -328,7 +363,7 @@ function configureNodeTestScript(input: ConfigureTestingSetupInput): ConfigureTe
     testCmd = "node --test";
   } else {
     testCmd = "vitest run";
-    if (!hasPackageDep(pkg, "vitest") && !hasPackageDep(rootPkg, "vitest")) {
+    if (!hasPackageDep(pkg, "vitest") && !contextPkgs.some((p) => hasPackageDep(p, "vitest"))) {
       addedVitest = ensureDevDependency(pkg, "vitest", DEFAULT_VITEST_VERSION);
     }
   }
@@ -389,20 +424,23 @@ function configureNodeTestRunner(input: ConfigureTestingSetupInput): ConfigureTe
 function configureNodeTestFiles(input: ConfigureTestingSetupInput): ConfigureTestingSetupResult {
   const projectDir = resolveContainedPath(input.workspacePath, input.projectPath);
   const pkg = readOptionalPackageJson(path.join(projectDir, "package.json"));
-  const rootPkg =
-    input.projectPath === "."
-      ? null
-      : readOptionalPackageJson(path.join(path.resolve(input.workspacePath), "package.json"));
+  const contextPkgs = collectContextPackages(input.workspacePath, projectDir);
 
-  const hasTsConfig = existsSync(path.join(projectDir, "tsconfig.json"));
+  const nestedTestDirs = findNestedTestDirs(projectDir);
+  const srcDir = path.join(projectDir, "src");
+  const targetDir =
+    nestedTestDirs[0] ??
+    (existsSync(srcDir) && statSync(srcDir).isDirectory() ? srcDir : projectDir);
+  mkdirSync(targetDir, { recursive: true });
+
+  const hasTsConfig =
+    existsSync(path.join(projectDir, "tsconfig.json")) ||
+    existsSync(path.join(targetDir, "tsconfig.json"));
   const hasTsFiles =
     hasTsConfig ||
+    findFilesRecursive(targetDir, (f) => /\.(?:ts|tsx|mts|cts)$/i.test(f)).length > 0 ||
     findFilesRecursive(projectDir, (f) => /\.(?:ts|tsx|mts|cts)$/i.test(f)).length > 0;
   const ext = hasTsFiles ? "ts" : "js";
-
-  const srcDir = path.join(projectDir, "src");
-  const targetDir = existsSync(srcDir) && statSync(srcDir).isDirectory() ? srcDir : projectDir;
-  mkdirSync(targetDir, { recursive: true });
 
   let fileName = `smoke.test.${ext}`;
   let targetPath = path.join(targetDir, fileName);
@@ -413,7 +451,7 @@ function configureNodeTestFiles(input: ConfigureTestingSetupInput): ConfigureTes
     counter += 1;
   }
 
-  const runner = hasAnyKnownRunner(pkg ?? {}, rootPkg);
+  const runner = hasAnyKnownRunner(pkg ?? {}, contextPkgs);
   let content: string;
   if (runner === "jest") {
     content = [
@@ -466,14 +504,11 @@ function configureNodeTestFiles(input: ConfigureTestingSetupInput): ConfigureTes
 function configureNodeCoverage(input: ConfigureTestingSetupInput): ConfigureTestingSetupResult {
   const projectDir = resolveContainedPath(input.workspacePath, input.projectPath);
   const pkgPath = path.join(projectDir, "package.json");
-  const rootPkg =
-    input.projectPath === "."
-      ? null
-      : readOptionalPackageJson(path.join(path.resolve(input.workspacePath), "package.json"));
+  const contextPkgs = collectContextPackages(input.workspacePath, projectDir);
   const pkg = readPackageJson(pkgPath);
   const scripts = ensureScripts(pkg);
 
-  const runner = hasAnyKnownRunner(pkg, rootPkg);
+  const runner = hasAnyKnownRunner(pkg, contextPkgs);
   const nextSteps: string[] = [];
   let coverageCmd: string;
 
@@ -488,7 +523,7 @@ function configureNodeCoverage(input: ConfigureTestingSetupInput): ConfigureTest
     scripts["test:coverage"] = coverageCmd;
     const addedCov = ensureDevDependency(pkg, "@vitest/coverage-v8", DEFAULT_VITEST_VERSION);
     let addedVitest = false;
-    if (!hasPackageDep(pkg, "vitest") && !hasPackageDep(rootPkg, "vitest")) {
+    if (!hasPackageDep(pkg, "vitest") && !contextPkgs.some((p) => hasPackageDep(p, "vitest"))) {
       addedVitest = ensureDevDependency(pkg, "vitest", DEFAULT_VITEST_VERSION);
     }
     if (addedCov || addedVitest) {
@@ -507,15 +542,6 @@ function configureNodeCoverage(input: ConfigureTestingSetupInput): ConfigureTest
     modifiedFiles: [relPkg],
     nextSteps,
   };
-}
-
-function isDotNetTestProject(csprojPath: string, xml: string): boolean {
-  const fileName = path.basename(csprojPath);
-  return (
-    DOTNET_TEST_CSPROJ_NAME_RE.test(fileName) ||
-    DOTNET_IS_TEST_PROJECT_RE.test(xml) ||
-    DOTNET_TEST_PACKAGE_RE.test(xml)
-  );
 }
 
 function extractTargetFramework(xml: string): string {
@@ -538,7 +564,8 @@ function configureDotNetTestProject(
 
   const prodCsproj = allCsprojs.find((csprojPath) => {
     const xml = readFileSync(csprojPath, "utf8");
-    return !isDotNetTestProject(csprojPath, xml);
+    const relPath = toRelPosix(input.workspacePath, csprojPath);
+    return !isDotNetTestCsproj(csprojPath, xml) && !isDotNetTestSupportCsproj(relPath, xml);
   });
 
   if (!prodCsproj) {
@@ -550,11 +577,17 @@ function configureDotNetTestProject(
   const prodName = path.basename(prodCsproj, ".csproj");
   const testProjectName = `${prodName}.Tests`;
 
-  const hasSrcDir =
-    existsSync(path.join(groupDir, "src")) && statSync(path.join(groupDir, "src")).isDirectory();
-  const testProjectDir = hasSrcDir
-    ? path.join(groupDir, "tests", testProjectName)
-    : path.join(groupDir, testProjectName);
+  const testsDir = path.join(groupDir, "tests");
+  const testDir = path.join(groupDir, "test");
+  const srcDir = path.join(groupDir, "src");
+  const testProjectDir =
+    existsSync(testsDir) && statSync(testsDir).isDirectory()
+      ? path.join(testsDir, testProjectName)
+      : existsSync(testDir) && statSync(testDir).isDirectory()
+        ? path.join(testDir, testProjectName)
+        : existsSync(srcDir) && statSync(srcDir).isDirectory()
+          ? path.join(testsDir, testProjectName)
+          : path.join(groupDir, testProjectName);
   mkdirSync(testProjectDir, { recursive: true });
 
   const testCsprojPath = path.join(testProjectDir, `${testProjectName}.csproj`);
@@ -642,16 +675,92 @@ function configureDotNetTestProject(
   };
 }
 
+function findTargetDotNetTestCsproj(workspacePath: string, groupDir: string): string | null {
+  const localCsprojs = findFilesRecursive(groupDir, (f) => f.toLowerCase().endsWith(".csproj"));
+  const localTests = localCsprojs
+    .map((csprojPath) => ({ path: csprojPath, xml: readFileSync(csprojPath, "utf8") }))
+    .filter((entry) => isDotNetTestCsproj(entry.path, entry.xml));
+
+  if (localTests.length > 0) {
+    return (
+      localTests.find((entry) => !hasDotNetCoverageCollector(entry.xml))?.path ??
+      localTests[0]?.path ??
+      null
+    );
+  }
+
+  // Fallback: locate cross-directory test projects referencing production projects in `groupDir`
+  // or listed in a `.sln` located inside `groupDir`.
+  const resolvedRoot = path.resolve(workspacePath);
+  const workspaceCsprojs = findFilesRecursive(resolvedRoot, (f) =>
+    f.toLowerCase().endsWith(".csproj"),
+  );
+  const refGraph = new Map<string, string[]>();
+  const csprojInfos = workspaceCsprojs.map((absPath) => {
+    const relPath = toRelPosix(resolvedRoot, absPath);
+    const xml = readFileSync(absPath, "utf8");
+    refGraph.set(relPath, parseCsprojProjectReferences(relPath, xml));
+    return {
+      absPath,
+      relPath,
+      xml,
+      isTest: isDotNetTestCsproj(absPath, xml),
+      isSupport: isDotNetTestSupportCsproj(relPath, xml),
+    };
+  });
+
+  const targetProdLower = new Set<string>();
+  for (const info of csprojInfos) {
+    const relToGroup = path.relative(path.resolve(groupDir), path.resolve(info.absPath));
+    const inGroup =
+      relToGroup === "" || (!relToGroup.startsWith("..") && !path.isAbsolute(relToGroup));
+    if (inGroup && !info.isTest && !info.isSupport) {
+      targetProdLower.add(info.relPath.toLowerCase());
+    }
+  }
+
+  const groupSlns = findFilesRecursive(groupDir, (f) => f.toLowerCase().endsWith(".sln"));
+  const slnMemberLower = new Set<string>();
+  for (const slnPath of groupSlns) {
+    const relSln = toRelPosix(resolvedRoot, slnPath);
+    const slnContent = readFileSync(slnPath, "utf8");
+    for (const member of parseSlnProjectReferences(relSln, slnContent)) {
+      slnMemberLower.add(member.toLowerCase());
+    }
+  }
+
+  const linkedTests = csprojInfos.filter((info) => {
+    if (!info.isTest) {
+      return false;
+    }
+    if (slnMemberLower.has(info.relPath.toLowerCase())) {
+      return true;
+    }
+    const transitive = collectTransitiveProjectReferences(info.relPath, refGraph);
+    for (const ref of transitive) {
+      if (targetProdLower.has(ref.toLowerCase())) {
+        return true;
+      }
+    }
+    return false;
+  });
+
+  if (linkedTests.length === 0) {
+    return null;
+  }
+
+  return (
+    linkedTests.find((entry) => !hasDotNetCoverageCollector(entry.xml))?.absPath ??
+    linkedTests[0]?.absPath ??
+    null
+  );
+}
+
 function configureDotNetCoverageCollector(
   input: ConfigureTestingSetupInput,
 ): ConfigureTestingSetupResult {
   const groupDir = resolveContainedPath(input.workspacePath, input.projectPath);
-  const allCsprojs = findFilesRecursive(groupDir, (f) => f.toLowerCase().endsWith(".csproj"));
-
-  const testCsproj = allCsprojs.find((csprojPath) => {
-    const xml = readFileSync(csprojPath, "utf8");
-    return isDotNetTestProject(csprojPath, xml);
-  });
+  const testCsproj = findTargetDotNetTestCsproj(input.workspacePath, groupDir);
 
   if (!testCsproj) {
     throw new Error(`No .NET test project (.csproj) found under "${input.projectPath}".`);
@@ -659,7 +768,7 @@ function configureDotNetCoverageCollector(
 
   const xml = readFileSync(testCsproj, "utf8");
   const relCsproj = toRelPosix(input.workspacePath, testCsproj);
-  if (DOTNET_COVERAGE_PACKAGE_RE.test(xml)) {
+  if (hasDotNetCoverageCollector(xml)) {
     return {
       applied: false,
       summary: `${relCsproj} already references a coverage collector package.`,
@@ -723,7 +832,10 @@ function configureCiWorkflow(input: ConfigureTestingSetupInput): ConfigureTestin
     ecosystems.add(input.ecosystem);
   }
   if (ecosystems.size === 0) {
-    if (existsSync(path.join(resolvedRoot, "package.json"))) {
+    if (
+      existsSync(path.join(resolvedRoot, "package.json")) ||
+      findFilesRecursive(resolvedRoot, (f) => path.basename(f) === "package.json").length > 0
+    ) {
       ecosystems.add("node-ts");
     }
     if (

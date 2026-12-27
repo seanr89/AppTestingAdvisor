@@ -247,4 +247,163 @@ describe("detectTestingSetupGaps", () => {
 
     expect(analyzeSetup(tempDir)).toEqual([]);
   });
+
+  it("recognizes Node/TS nested test folders, minimal tests/package.json, standalone companion tests, and sibling test packages", () => {
+    writeFiles(tempDir, {
+      "package.json": JSON.stringify({
+        name: "mono-nested",
+        private: true,
+        workspaces: ["packages/*"],
+      }),
+      // App 1: nested minimal `{ type: "module" }` package.json under tests/unit
+      "packages/app-nested/package.json": JSON.stringify({
+        name: "@mono/app-nested",
+        scripts: {
+          test: "vitest run",
+          "test:coverage": "vitest run --coverage",
+        },
+        devDependencies: {
+          vitest: "^3.0.0",
+          "@vitest/coverage-v8": "^3.0.0",
+        },
+      }),
+      "packages/app-nested/src/calc.ts": "export const calc = (x: number) => x + 1;\n",
+      "packages/app-nested/tests/package.json": JSON.stringify({ type: "module" }),
+      "packages/app-nested/tests/unit/calc.test.ts":
+        "import { calc } from '../../src/calc.js';\nexport const run = () => calc(1);\n",
+
+      // App 2: standalone nested tests/package.json owning the runner and coverage
+      "packages/app-companion/package.json": JSON.stringify({
+        name: "@mono/app-companion",
+      }),
+      "packages/app-companion/src/orders.ts": "export const placeOrder = () => true;\n",
+      "packages/app-companion/tests/package.json": JSON.stringify({
+        name: "@mono/app-companion-tests",
+        private: true,
+        scripts: {
+          test: "vitest run",
+          "test:coverage": "vitest run --coverage",
+        },
+        devDependencies: {
+          vitest: "^3.0.0",
+          "@vitest/coverage-v8": "^3.0.0",
+        },
+      }),
+      "packages/app-companion/tests/orders.test.ts":
+        "import { placeOrder } from '../src/orders.js';\nexport const run = () => placeOrder();\n",
+
+      // App 3: sibling test package importing @mono/api
+      "packages/api/package.json": JSON.stringify({
+        name: "@mono/api",
+        main: "src/index.ts",
+      }),
+      "packages/api/src/index.ts": "export const fetchData = () => 42;\n",
+      "packages/api-tests/package.json": JSON.stringify({
+        name: "@mono/api-tests",
+        private: true,
+        dependencies: { "@mono/api": "workspace:*" },
+        scripts: {
+          test: "vitest run",
+          "test:coverage": "vitest run --coverage",
+        },
+        devDependencies: {
+          vitest: "^3.0.0",
+          "@vitest/coverage-v8": "^3.0.0",
+        },
+      }),
+      "packages/api-tests/api.test.ts":
+        "import { fetchData } from '@mono/api';\nexport const run = () => fetchData();\n",
+
+      // App 4: genuinely untested package MUST still be flagged
+      "packages/untested/package.json": JSON.stringify({
+        name: "@mono/untested",
+        scripts: { build: "tsc" },
+      }),
+      "packages/untested/src/solo.ts": "export const solo = () => 0;\n",
+    });
+
+    const gaps = analyzeSetup(tempDir);
+    const flaggedProjects = new Set(gaps.map((g) => g.projectPath));
+    expect(flaggedProjects.has("packages/app-nested")).toBe(false);
+    expect(flaggedProjects.has("packages/app-nested/tests")).toBe(false);
+    expect(flaggedProjects.has("packages/app-companion")).toBe(false);
+    expect(flaggedProjects.has("packages/app-companion/tests")).toBe(false);
+    expect(flaggedProjects.has("packages/api")).toBe(false);
+    expect(flaggedProjects.has("packages/api-tests")).toBe(false);
+    expect(flaggedProjects.has("packages/untested")).toBe(true);
+    expect(gaps.some((g) => g.id === "missing-test-files:packages/untested")).toBe(true);
+  });
+
+  it("targets companion test project for missing-coverage-config when companion owns the runner", () => {
+    writeFiles(tempDir, {
+      "app/package.json": JSON.stringify({ name: "my-app" }),
+      "app/src/index.ts": "export const v = 1;\n",
+      "app/tests/package.json": JSON.stringify({
+        name: "my-app-tests",
+        private: true,
+        scripts: { test: "vitest run" },
+        devDependencies: { vitest: "^3.0.0" },
+      }),
+      "app/tests/index.test.ts": "import { v } from '../src/index.js';\nexport const x = v;\n",
+    });
+
+    const gaps = analyzeSetup(tempDir);
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]?.category).toBe("missing-coverage-config");
+    expect(gaps[0]?.projectPath).toBe("app/tests");
+  });
+
+  it("associates cross-directory and transitive .NET ProjectReferences and ignores TestHelpers", () => {
+    writeFiles(tempDir, {
+      "services/api/Api.sln": [
+        'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Api", "src\\Api\\Api.csproj", "{11111111-1111-1111-1111-111111111111}"',
+        "EndProject",
+      ].join("\n"),
+      "services/api/src/Api/Api.csproj": [
+        '<Project Sdk="Microsoft.NET.Sdk.Web">',
+        "  <PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup>",
+        "</Project>",
+      ].join("\n"),
+      "services/api/src/Api/Order.cs": "public class Order { }\n",
+      "tests/TestHelpers/TestHelpers.csproj": [
+        '<Project Sdk="Microsoft.NET.Sdk">',
+        "  <PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup>",
+        "  <ItemGroup>",
+        '    <ProjectReference Include="..\\..\\services\\api\\src\\Api\\Api.csproj" />',
+        "  </ItemGroup>",
+        "</Project>",
+      ].join("\n"),
+      "tests/Api.UnitTests/Api.UnitTests.csproj": [
+        '<Project Sdk="Microsoft.NET.Sdk">',
+        "  <PropertyGroup><TargetFramework>net9.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup>",
+        "  <ItemGroup>",
+        '    <PackageReference Include="coverlet.collector" Version="6.0.4" />',
+        '    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />',
+        '    <PackageReference Include="xunit" Version="2.9.3" />',
+        '    <ProjectReference Include="..\\TestHelpers\\TestHelpers.csproj" />',
+        "  </ItemGroup>",
+        "</Project>",
+      ].join("\n"),
+    });
+
+    expect(analyzeSetup(tempDir)).toEqual([]);
+  });
+
+  it("handles multi-level services/api/src and services/api/tests without a .sln", () => {
+    writeFiles(tempDir, {
+      "services/api/src/Api/Api.csproj":
+        '<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>',
+      "services/api/tests/Api.UnitTests/Api.UnitTests.csproj": [
+        '<Project Sdk="Microsoft.NET.Sdk">',
+        "  <PropertyGroup><TargetFramework>net9.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup>",
+        "  <ItemGroup>",
+        '    <PackageReference Include="coverlet.collector" Version="6.0.4" />',
+        '    <PackageReference Include="xunit" Version="2.9.3" />',
+        "  </ItemGroup>",
+        "</Project>",
+      ].join("\n"),
+    });
+
+    expect(analyzeSetup(tempDir)).toEqual([]);
+  });
 });

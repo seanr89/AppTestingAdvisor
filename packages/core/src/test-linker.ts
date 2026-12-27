@@ -1,14 +1,30 @@
-import { readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import {
+  collectTransitiveProjectReferences,
+  hasTestDirectorySegment,
+  parseCsprojProjectReferences,
+} from "./project-layout.js";
 
 const MAX_SCAN_FILE_BYTES = 2 * 1024 * 1024;
 
-const JS_TS_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"] as const;
-const JS_TS_TEST_FILE_RE = /\.(?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs)$/i;
-const JS_TS_EXT_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/i;
-const JS_TS_DIR_TEST_RE = /(?:^|\/)__tests__\//;
-const CS_TEST_FILE_RE = /(?:Tests|Test|Specs)\.cs$/;
-const CS_DIR_TEST_RE = /(?:^|\/)[^/]+\.Tests\//;
+const JS_TS_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"] as const;
+const JS_TS_TEST_FILE_RE = /\.(?:test|spec)\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
+const JS_TS_EXT_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
+const JS_TS_DIR_TEST_RE = /(?:^|\/)(?:__tests__|tests|test|specs?|e2e)\//i;
+const CS_TEST_FILE_RE = /(?:Tests|Test|Specs|Spec)\.cs$/;
+const CS_DIR_TEST_RE =
+  /(?:^|\/)(?:tests|test|specs?|e2e|[^/]+\.(?:(?:Unit|Integration|Functional|Component|Contract|Acceptance|EndToEnd|E2E|System|Smoke)?Tests?|Specs?))\//i;
+
+const TEST_FOLDER_PREFIX_RE = /^(?:tests|test|specs?|__tests__|e2e)\//i;
+const TEST_CATEGORY_SEGMENT_RE =
+  /^(?:unit|integration|functional|e2e|acceptance|component|smoke|src)$/i;
+const CS_TEST_CATEGORY_SEGMENT_RE =
+  /^(?:unit|integration|functional|component|acceptance|e2e|smoke)$/i;
+const CS_TEST_PROJECT_SUFFIX_RE =
+  /\.(?:(?:Unit|Integration|Functional|Component|Contract|Acceptance|EndToEnd|E2E|System|Smoke)?Tests?|Specs?)$/i;
+const CS_TEST_PROJECT_PASCAL_SUFFIX_RE = /(?:Tests|Specs)$/;
+const COMPANION_TEST_PROJECT_SUFFIXES = ["-tests", ".tests", "-e2e", "-specs", ".specs"] as const;
 
 const JS_TS_EXTENSION_REMAPS: Readonly<Record<string, readonly string[]>> = {
   ".js": [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts"],
@@ -224,7 +240,7 @@ function getJsTsStem(posixPath: string): string {
 
 function getCSharpTestBaseStem(posixPath: string): string | null {
   const base = path.posix.basename(posixPath);
-  const match = /^(.+?)(?:Tests|Test|Specs)\.cs$/.exec(base);
+  const match = /^(.+?)(?:Tests|Test|Specs|Spec)\.cs$/.exec(base);
   return match?.[1] ?? null;
 }
 
@@ -232,7 +248,14 @@ function getSubprojectRoot(posixPath: string): string {
   const segments = posixPath.split("/");
   const markerIndex = segments.findIndex(
     (segment) =>
-      segment === "src" || segment === "tests" || segment === "test" || segment === "__tests__",
+      segment === "src" ||
+      segment === "lib" ||
+      segment === "tests" ||
+      segment === "test" ||
+      segment === "spec" ||
+      segment === "specs" ||
+      segment === "__tests__" ||
+      segment === "e2e",
   );
   if (markerIndex > 0) {
     return segments.slice(0, markerIndex).join("/");
@@ -242,6 +265,61 @@ function getSubprojectRoot(posixPath: string): string {
   }
   const dir = path.posix.dirname(posixPath);
   return dir === "." ? "" : dir;
+}
+
+function stripTestSubfolderPrefix(relAfterRoot: string): string {
+  let rest = relAfterRoot.replace(TEST_FOLDER_PREFIX_RE, "");
+  while (true) {
+    const slashIdx = rest.indexOf("/");
+    if (slashIdx === -1) {
+      break;
+    }
+    const seg = rest.slice(0, slashIdx);
+    if (!TEST_CATEGORY_SEGMENT_RE.test(seg)) {
+      break;
+    }
+    rest = rest.slice(slashIdx + 1);
+  }
+  return rest;
+}
+
+function isCompanionTestRoot(
+  sourceProject: string,
+  testProject: string,
+  testPath: string,
+): boolean {
+  if (sourceProject.length === 0) {
+    return false;
+  }
+
+  const sourceProjectBase = path.posix.basename(sourceProject);
+  const sourceParent = path.posix.dirname(sourceProject);
+  const testBase = path.posix.basename(testProject);
+  const testParent = path.posix.dirname(testProject);
+  const lowerSource = sourceProject.toLowerCase();
+  const lowerTest = testProject.toLowerCase();
+  const lowerSourceBase = sourceProjectBase.toLowerCase();
+  const lowerTestBase = testBase.toLowerCase();
+
+  for (const suffix of COMPANION_TEST_PROJECT_SUFFIXES) {
+    if (lowerTest === `${lowerSource}${suffix}`) {
+      return true;
+    }
+    if (
+      lowerTestBase === `${lowerSourceBase}${suffix}` &&
+      (testParent === sourceParent || hasTestDirectorySegment(testParent))
+    ) {
+      return true;
+    }
+  }
+
+  const escapedBase = sourceProjectBase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const rootScopedTestRe = new RegExp(`^(?:tests|test|specs?|e2e)/${escapedBase}/`, "i");
+  if (rootScopedTestRe.test(testPath)) {
+    return true;
+  }
+
+  return false;
 }
 
 function getCommonDirPrefixDepth(pathA: string, pathB: string): number {
@@ -280,30 +358,52 @@ function isJsTsNamingMatch(sourcePath: string, testPath: string): boolean {
   const sourceProject = getSubprojectRoot(sourcePath);
   const testProject = getSubprojectRoot(testPath);
 
-  if (sourceProject !== testProject) {
+  if (sourceProject === testProject) {
+    const sourceAfterRoot =
+      sourceProject.length > 0 ? sourcePath.slice(sourceProject.length + 1) : sourcePath;
+    const testAfterRoot =
+      testProject.length > 0 ? testPath.slice(testProject.length + 1) : testPath;
+
+    const sourceSubPath = sourceAfterRoot.replace(/^(?:src|lib)\//, "");
+    const testSubPath = stripTestSubfolderPrefix(testAfterRoot);
+    const sourceSubDir = path.posix.dirname(sourceSubPath);
+    const testSubDir = path.posix.dirname(testSubPath);
+
+    if (sourceSubDir === testSubDir) {
+      return true;
+    }
+
+    if (isGeneric) {
+      return false;
+    }
+
+    // Same subproject root with flat or categorized test folder: `ts-app/src/a/foo.ts` -> `ts-app/tests/unit/foo.test.ts`.
+    return TEST_FOLDER_PREFIX_RE.test(testAfterRoot);
+  }
+
+  if (!isCompanionTestRoot(sourceProject, testProject, testPath)) {
     return false;
   }
 
   const sourceAfterRoot =
     sourceProject.length > 0 ? sourcePath.slice(sourceProject.length + 1) : sourcePath;
+  const sourceSubDir = path.posix.dirname(sourceAfterRoot.replace(/^(?:src|lib)\//, ""));
+
   const testAfterRoot = testProject.length > 0 ? testPath.slice(testProject.length + 1) : testPath;
-
-  const sourceSubPath = sourceAfterRoot.replace(/^src\//, "");
-  const testSubPath = testAfterRoot.replace(/^(?:tests|test|__tests__)\//, "");
-  const sourceSubDir = path.posix.dirname(sourceSubPath);
-  const testSubDir = path.posix.dirname(testSubPath);
-
+  const testSubDir = path.posix.dirname(stripTestSubfolderPrefix(testAfterRoot));
   if (sourceSubDir === testSubDir) {
     return true;
   }
 
-  if (isGeneric) {
-    return false;
-  }
+  return !isGeneric;
+}
 
-  // Same subproject root with flat `tests/` folder: `ts-app/src/a/foo.ts` -> `ts-app/tests/foo.test.ts`.
-  const inSubprojectTestFolder = /^(?:tests|test|__tests__)\//.test(testAfterRoot);
-  return inSubprojectTestFolder;
+function stripCSharpTestSuffix(folderName: string): string {
+  const strippedDelimited = folderName.replace(CS_TEST_PROJECT_SUFFIX_RE, "");
+  if (strippedDelimited !== folderName) {
+    return strippedDelimited;
+  }
+  return folderName.replace(CS_TEST_PROJECT_PASCAL_SUFFIX_RE, "");
 }
 
 function getCSharpProjectName(posixPath: string): string | null {
@@ -312,31 +412,54 @@ function getCSharpProjectName(posixPath: string): string | null {
   if (srcIndex >= 0 && srcIndex + 1 < segments.length - 1) {
     return segments[srcIndex + 1] ?? null;
   }
-  const testsIndex = segments.indexOf("tests");
-  if (testsIndex >= 0 && testsIndex + 1 < segments.length - 1) {
-    const testProj = segments[testsIndex + 1] ?? "";
-    return testProj.replace(/\.Tests$/i, "") || null;
+  const testsIndex = segments.findIndex((segment) => /^(?:tests|test|specs?|e2e)$/i.test(segment));
+  if (testsIndex >= 0) {
+    let idx = testsIndex + 1;
+    while (idx < segments.length - 1 && CS_TEST_CATEGORY_SEGMENT_RE.test(segments[idx] ?? "")) {
+      idx += 1;
+    }
+    if (idx < segments.length - 1) {
+      const testProj = segments[idx] ?? "";
+      return stripCSharpTestSuffix(testProj) || null;
+    }
+  }
+  if (segments.length >= 2) {
+    const first = segments[0] ?? "";
+    const stripped = stripCSharpTestSuffix(first);
+    return stripped || null;
   }
   return null;
 }
 
-function isCSharpSubprojectCompatible(sourcePath: string, testPath: string): boolean {
+function isCSharpSubprojectCompatible(
+  sourcePath: string,
+  testPath: string,
+  csprojCompat: boolean | null = null,
+): boolean {
+  if (csprojCompat !== null) {
+    return csprojCompat;
+  }
+
+  const sourceProj = getCSharpProjectName(sourcePath);
+  const testProj = getCSharpProjectName(testPath);
+  if (sourceProj !== null && testProj !== null) {
+    return sourceProj.toLowerCase() === testProj.toLowerCase();
+  }
+
   const sourceRoot = getSubprojectRoot(sourcePath);
   const testRoot = getSubprojectRoot(testPath);
   if (sourceRoot !== testRoot && getCommonDirPrefixDepth(sourcePath, testPath) === 0) {
     return false;
   }
 
-  const sourceProj = getCSharpProjectName(sourcePath);
-  const testProj = getCSharpProjectName(testPath);
-  if (sourceProj !== null && testProj !== null && sourceProj !== testProj) {
-    return false;
-  }
-
   return true;
 }
 
-function isCSharpNamingMatch(sourcePath: string, testPath: string): boolean {
+function isCSharpNamingMatch(
+  sourcePath: string,
+  testPath: string,
+  csprojCompat: boolean | null = null,
+): boolean {
   const sourceStem = path.posix.basename(sourcePath, ".cs");
   const testBaseStem = getCSharpTestBaseStem(testPath);
   if (testBaseStem === null || sourceStem !== testBaseStem) {
@@ -349,7 +472,7 @@ function isCSharpNamingMatch(sourcePath: string, testPath: string): boolean {
     return true;
   }
 
-  return isCSharpSubprojectCompatible(sourcePath, testPath);
+  return isCSharpSubprojectCompatible(sourcePath, testPath, csprojCompat);
 }
 
 function parseJsTsImports(content: string): ParsedJsTsImports {
@@ -408,6 +531,249 @@ function parseJsTsImports(content: string): ParsedJsTsImports {
   return { specifiers, nonRelativeNamedImports };
 }
 
+function resolveCandidateWithExtensions(
+  resolvedBase: string,
+  sourceSet: ReadonlySet<string>,
+): string[] {
+  const matches = new Set<string>();
+  const normalizedBase = path.posix.normalize(resolvedBase).replace(/^(?:\.\/)+/, "");
+
+  if (sourceSet.has(normalizedBase)) {
+    matches.add(normalizedBase);
+    return [...matches];
+  }
+
+  const ext = path.posix.extname(normalizedBase).toLowerCase();
+  const remaps = JS_TS_EXTENSION_REMAPS[ext];
+  if (remaps) {
+    const withoutExt = normalizedBase.slice(0, -ext.length);
+    for (const candidateExt of remaps) {
+      const candidate = `${withoutExt}${candidateExt}`;
+      if (sourceSet.has(candidate)) {
+        matches.add(candidate);
+        return [...matches];
+      }
+    }
+  }
+
+  if (ext.length === 0) {
+    for (const candidateExt of JS_TS_EXTENSIONS) {
+      const direct = `${normalizedBase}${candidateExt}`;
+      if (sourceSet.has(direct)) {
+        matches.add(direct);
+        return [...matches];
+      }
+    }
+    for (const candidateExt of JS_TS_EXTENSIONS) {
+      const indexCandidate = `${normalizedBase}/index${candidateExt}`;
+      if (sourceSet.has(indexCandidate)) {
+        matches.add(indexCandidate);
+        return [...matches];
+      }
+    }
+  }
+
+  return [...matches];
+}
+
+function resolveWorkspacePackageImport(
+  specifier: string,
+  workspacePackageMap: ReadonlyMap<string, string>,
+  sourceSet: ReadonlySet<string>,
+): { targets: string[]; matchedPackageRoot: string | null } {
+  let matchedName: string | null = null;
+  let matchedRoot: string | null = null;
+
+  for (const [pkgName, pkgRoot] of workspacePackageMap) {
+    if (specifier === pkgName || specifier.startsWith(`${pkgName}/`)) {
+      if (matchedName === null || pkgName.length > matchedName.length) {
+        matchedName = pkgName;
+        matchedRoot = pkgRoot;
+      }
+    }
+  }
+
+  if (matchedName === null || matchedRoot === null) {
+    return { targets: [], matchedPackageRoot: null };
+  }
+
+  if (specifier === matchedName) {
+    return { targets: [], matchedPackageRoot: matchedRoot };
+  }
+
+  const subpath = specifier.slice(matchedName.length + 1);
+  if (subpath.length === 0) {
+    return { targets: [], matchedPackageRoot: matchedRoot };
+  }
+
+  const directBase = matchedRoot.length > 0 ? `${matchedRoot}/${subpath}` : subpath;
+  const directMatches = resolveCandidateWithExtensions(directBase, sourceSet);
+  if (directMatches.length > 0) {
+    return { targets: directMatches, matchedPackageRoot: matchedRoot };
+  }
+
+  const srcBase = matchedRoot.length > 0 ? `${matchedRoot}/src/${subpath}` : `src/${subpath}`;
+  const srcMatches = resolveCandidateWithExtensions(srcBase, sourceSet);
+  return { targets: srcMatches, matchedPackageRoot: matchedRoot };
+}
+
+function buildWorkspacePackageMap(
+  workspaceRoot: string,
+  sourceFiles: readonly string[],
+): Map<string, string> {
+  const map = new Map<string, string>();
+  const candidateRoots = new Set<string>([""]);
+  for (const file of sourceFiles) {
+    candidateRoots.add(getSubprojectRoot(file));
+  }
+
+  for (const relRoot of candidateRoots) {
+    const pkgRel = relRoot.length > 0 ? `${relRoot}/package.json` : "package.json";
+    const content = readTextSafe(workspaceRoot, pkgRel);
+    if (content === null) {
+      continue;
+    }
+    try {
+      const parsed: unknown = JSON.parse(content);
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        "name" in parsed &&
+        typeof parsed.name === "string" &&
+        parsed.name.trim().length > 0
+      ) {
+        map.set(parsed.name.trim(), relRoot);
+      }
+    } catch {
+      // Ignore malformed package.json files during import resolution.
+    }
+  }
+
+  return map;
+}
+
+function findEnclosingCsproj(
+  workspaceRoot: string,
+  fileRelPath: string,
+  dirCache: Map<string, string | null>,
+): string | null {
+  let dir = path.posix.dirname(fileRelPath);
+  if (dir === ".") {
+    dir = "";
+  }
+  const visited: string[] = [];
+
+  while (true) {
+    const cached = dirCache.get(dir);
+    if (cached !== undefined) {
+      for (const v of visited) {
+        dirCache.set(v, cached);
+      }
+      return cached;
+    }
+    visited.push(dir);
+
+    const absDir = dir.length > 0 ? path.join(workspaceRoot, dir) : workspaceRoot;
+    let found: string | null = null;
+    try {
+      const entries = readdirSync(absDir, { withFileTypes: true });
+      const csprojs = entries
+        .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith(".csproj"))
+        .map((entry) => entry.name)
+        .sort();
+      if (csprojs[0] !== undefined) {
+        found = dir.length > 0 ? `${dir}/${csprojs[0]}` : csprojs[0];
+      }
+    } catch {
+      // Missing directory in virtual path tests.
+    }
+
+    if (found !== null) {
+      for (const v of visited) {
+        dirCache.set(v, found);
+      }
+      return found;
+    }
+
+    if (dir.length === 0) {
+      for (const v of visited) {
+        dirCache.set(v, null);
+      }
+      return null;
+    }
+
+    const parent = path.posix.dirname(dir);
+    dir = parent === "." ? "" : parent;
+  }
+}
+
+function buildCsprojCompatibilityChecker(
+  workspaceRoot: string,
+  csSources: readonly string[],
+  csTests: readonly string[],
+): (sourcePath: string, testPath: string) => boolean | null {
+  const dirCache = new Map<string, string | null>();
+  const refGraph = new Map<string, string[]>();
+  const transitiveCache = new Map<string, Set<string>>();
+
+  const loadRefsRecursive = (csprojRelPath: string): void => {
+    const key = csprojRelPath.toLowerCase();
+    if (refGraph.has(key)) {
+      return;
+    }
+    const xml = readTextSafe(workspaceRoot, csprojRelPath);
+    if (xml === null) {
+      refGraph.set(key, []);
+      return;
+    }
+    const refs = parseCsprojProjectReferences(csprojRelPath, xml);
+    refGraph.set(key, refs);
+    for (const ref of refs) {
+      loadRefsRecursive(ref);
+    }
+  };
+
+  for (const testFile of csTests) {
+    const testCsproj = findEnclosingCsproj(workspaceRoot, testFile, dirCache);
+    if (testCsproj !== null) {
+      loadRefsRecursive(testCsproj);
+    }
+  }
+  for (const sourceFile of csSources) {
+    const sourceCsproj = findEnclosingCsproj(workspaceRoot, sourceFile, dirCache);
+    if (sourceCsproj !== null && !refGraph.has(sourceCsproj.toLowerCase())) {
+      loadRefsRecursive(sourceCsproj);
+    }
+  }
+
+  return (sourcePath: string, testPath: string): boolean | null => {
+    const testCsproj = findEnclosingCsproj(workspaceRoot, testPath, dirCache);
+    const sourceCsproj = findEnclosingCsproj(workspaceRoot, sourcePath, dirCache);
+    if (testCsproj === null || sourceCsproj === null) {
+      return null;
+    }
+    const testLower = testCsproj.toLowerCase();
+    const sourceLower = sourceCsproj.toLowerCase();
+    if (testLower === sourceLower) {
+      return true;
+    }
+
+    let transitive = transitiveCache.get(testLower);
+    if (!transitive) {
+      transitive = new Set(
+        [...collectTransitiveProjectReferences(testLower, refGraph)].map((p) => p.toLowerCase()),
+      );
+      transitiveCache.set(testLower, transitive);
+    }
+
+    if (transitive.size === 0) {
+      return null;
+    }
+
+    return transitive.has(sourceLower);
+  };
+}
+
 function resolveJsTsSpecifier(
   testFile: string,
   specifier: string,
@@ -418,44 +784,7 @@ function resolveJsTsSpecifier(
 
   if (specifier.startsWith(".")) {
     const resolvedBase = path.posix.normalize(path.posix.join(testDir, specifier));
-    const matches = new Set<string>();
-
-    if (sourceSet.has(resolvedBase)) {
-      matches.add(resolvedBase);
-      return [...matches];
-    }
-
-    const ext = path.posix.extname(resolvedBase).toLowerCase();
-    const remaps = JS_TS_EXTENSION_REMAPS[ext];
-    if (remaps) {
-      const withoutExt = resolvedBase.slice(0, -ext.length);
-      for (const candidateExt of remaps) {
-        const candidate = `${withoutExt}${candidateExt}`;
-        if (sourceSet.has(candidate)) {
-          matches.add(candidate);
-          return [...matches];
-        }
-      }
-    }
-
-    if (ext.length === 0) {
-      for (const candidateExt of JS_TS_EXTENSIONS) {
-        const direct = `${resolvedBase}${candidateExt}`;
-        if (sourceSet.has(direct)) {
-          matches.add(direct);
-          return [...matches];
-        }
-      }
-      for (const candidateExt of JS_TS_EXTENSIONS) {
-        const indexCandidate = `${resolvedBase}/index${candidateExt}`;
-        if (sourceSet.has(indexCandidate)) {
-          matches.add(indexCandidate);
-          return [...matches];
-        }
-      }
-    }
-
-    return [...matches];
+    return resolveCandidateWithExtensions(resolvedBase, sourceSet);
   }
 
   // Handle common alias specifiers (`@/foo/bar.js`, `~/foo/bar`, `#/foo/bar`) via suffix match.
@@ -559,11 +888,11 @@ function buildJsTsSuffixIndex(sourceFiles: readonly string[]): Map<string, strin
 /**
  * Returns true if the given workspace-relative path represents a test file under
  * supported Node/TS or .NET naming and directory conventions:
- * - `*.test.{ts,tsx,js,jsx,mjs,cjs}`
- * - `*.spec.{ts,tsx,js,jsx,mjs,cjs}`
- * - `__tests__/**`
- * - `*Tests.cs`, `*Test.cs`, `*Specs.cs`
- * - `*.Tests/**`
+ * - `*.test.{ts,tsx,mts,cts,js,jsx,mjs,cjs}`
+ * - `*.spec.{ts,tsx,mts,cts,js,jsx,mjs,cjs}`
+ * - JS/TS files under `__tests__/`, `tests/`, `test/`, `spec/`, `specs/`, `e2e/`
+ * - `*Tests.cs`, `*Test.cs`, `*Specs.cs`, `*Spec.cs` (case-sensitive)
+ * - C# files under `tests/`, `test/`, `spec/`, `specs/`, `e2e/`, `*.Tests/`, `*.UnitTests/`, etc.
  */
 export function isTestFile(relativePath: string): boolean {
   const normalized = normalizePosix(relativePath);
@@ -571,12 +900,15 @@ export function isTestFile(relativePath: string): boolean {
     return false;
   }
 
-  if (
-    JS_TS_TEST_FILE_RE.test(normalized) ||
-    JS_TS_DIR_TEST_RE.test(normalized) ||
-    CS_TEST_FILE_RE.test(normalized) ||
-    CS_DIR_TEST_RE.test(normalized)
-  ) {
+  if (JS_TS_TEST_FILE_RE.test(normalized) || CS_TEST_FILE_RE.test(normalized)) {
+    return true;
+  }
+
+  if (JS_TS_EXT_RE.test(normalized) && JS_TS_DIR_TEST_RE.test(normalized)) {
+    return true;
+  }
+
+  if (/\.cs$/i.test(normalized) && CS_DIR_TEST_RE.test(normalized)) {
     return true;
   }
 
@@ -627,6 +959,11 @@ export function linkTestFiles(
   const jsTsTests = normalizedTests.filter((f) => detectLanguage(f) === "js-ts");
   const csTests = normalizedTests.filter((f) => detectLanguage(f) === "csharp");
 
+  const checkCsprojCompat =
+    csSources.length > 0 && csTests.length > 0
+      ? buildCsprojCompatibilityChecker(workspaceRoot, csSources, csTests)
+      : () => null;
+
   // 1. Naming / sibling convention matching.
   for (const source of jsTsSources) {
     for (const test of jsTsTests) {
@@ -638,13 +975,17 @@ export function linkTestFiles(
 
   for (const source of csSources) {
     for (const test of csTests) {
-      if (isCSharpNamingMatch(source, test)) {
+      if (isCSharpNamingMatch(source, test, checkCsprojCompat(source, test))) {
         addLink(source, test);
       }
     }
   }
 
   // 2. Static import / symbol reference scanning across JS/TS test files.
+  const workspacePackageMap =
+    jsTsSources.length > 0 && jsTsTests.length > 0
+      ? buildWorkspacePackageMap(workspaceRoot, jsTsSources)
+      : new Map<string, string>();
   const jsTsExportIndex = new Map<string, string[]>();
   let jsTsExportIndexBuilt = false;
   const ensureJsTsExportIndex = (): Map<string, string[]> => {
@@ -676,7 +1017,17 @@ export function linkTestFiles(
     }
 
     const { specifiers, nonRelativeNamedImports } = parseJsTsImports(content);
+    const importedPackageRoots = new Set<string>();
     for (const specifier of specifiers) {
+      const pkgImport = resolveWorkspacePackageImport(specifier, workspacePackageMap, sourceSet);
+      if (pkgImport.matchedPackageRoot !== null) {
+        importedPackageRoots.add(pkgImport.matchedPackageRoot);
+        for (const target of pkgImport.targets) {
+          addLink(target, test);
+        }
+        continue;
+      }
+
       const targets = resolveJsTsSpecifier(test, specifier, sourceSet, jsTsSuffixIndex);
       for (const target of targets) {
         addLink(target, test);
@@ -686,16 +1037,37 @@ export function linkTestFiles(
     if (nonRelativeNamedImports.size > 0) {
       const exportIndex = ensureJsTsExportIndex();
       const testRoot = getSubprojectRoot(test);
+      const isDedicatedTestRoot = hasTestDirectorySegment(testRoot);
       for (const importedSymbol of nonRelativeNamedImports) {
         const candidates = exportIndex.get(importedSymbol);
         if (!candidates) {
           continue;
         }
-        const compatible = candidates.filter(
+        const sameRoot = candidates.filter(
           (candidate) => getSubprojectRoot(candidate) === testRoot,
         );
-        if (compatible.length === 1 && compatible[0] !== undefined) {
-          addLink(compatible[0], test);
+        if (sameRoot.length === 1 && sameRoot[0] !== undefined) {
+          addLink(sameRoot[0], test);
+          continue;
+        }
+        if (importedPackageRoots.size > 0) {
+          const fromImportedPkg = candidates.filter((candidate) =>
+            importedPackageRoots.has(getSubprojectRoot(candidate)),
+          );
+          if (fromImportedPkg.length === 1 && fromImportedPkg[0] !== undefined) {
+            addLink(fromImportedPkg[0], test);
+            continue;
+          }
+        }
+        const companionCandidates = candidates.filter((candidate) =>
+          isCompanionTestRoot(getSubprojectRoot(candidate), testRoot, test),
+        );
+        if (companionCandidates.length === 1 && companionCandidates[0] !== undefined) {
+          addLink(companionCandidates[0], test);
+          continue;
+        }
+        if (isDedicatedTestRoot && candidates.length === 1 && candidates[0] !== undefined) {
+          addLink(candidates[0], test);
         }
       }
     }
@@ -728,7 +1100,7 @@ export function linkTestFiles(
       }
 
       for (const source of csSources) {
-        if (!isCSharpSubprojectCompatible(source, test)) {
+        if (!isCSharpSubprojectCompatible(source, test, checkCsprojCompat(source, test))) {
           continue;
         }
         const info = csSourceInfo.get(source);

@@ -3,7 +3,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { detectWorkspace } from "../detector.js";
-import { createPathRebaser, normalizeCoveragePath, rebaseCoveragePath } from "../path-rebaser.js";
+import {
+  createPathRebaser,
+  inferReportBaseDir,
+  normalizeCoveragePath,
+  rebaseCoveragePath,
+} from "../path-rebaser.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE_DIR = path.resolve(__dirname, "../../../../fixtures/polyglot-sample");
@@ -77,6 +82,33 @@ describe("createPathRebaser", () => {
     // Once a unique file establishes a detected mapping, ambiguous siblings resolve.
     expect(rebaser.rebase("/ci/pkg-b/src/index.ts")).toBe("pkg-b/src/index.ts");
     expect(rebaser.rebase("/nonexistent/file.ts")).toBeNull();
+  });
+
+  it("uses inferReportBaseDir and withBaseDir to disambiguate duplicate relative paths across packages", () => {
+    expect(inferReportBaseDir("packages/api/tests/coverage/lcov.info")).toBe("packages/api/tests");
+    expect(
+      inferReportBaseDir("services/api/tests/Api.Tests/TestResults/r1/coverage.cobertura.xml"),
+    ).toBe("services/api/tests/Api.Tests");
+    expect(inferReportBaseDir("coverage/coverage-final.json")).toBe("");
+    expect(inferReportBaseDir("TestResults/run/coverage.json")).toBe("");
+
+    const files = ["packages/api/src/service.ts", "packages/billing/src/service.ts"];
+    const baseRebaser = createPathRebaser(files);
+
+    // Without baseDir, `src/service.ts` is an ambiguous tie.
+    expect(baseRebaser.rebase("src/service.ts")).toBeNull();
+
+    // Scoped to packages/api/tests, both `../src/service.ts` and `src/service.ts` resolve unambiguously.
+    const apiTestsRebaser = baseRebaser.withBaseDir(
+      inferReportBaseDir("packages/api/tests/coverage/lcov.info"),
+    );
+    expect(apiTestsRebaser.rebase("../src/service.ts")).toBe("packages/api/src/service.ts");
+    expect(apiTestsRebaser.rebase("src/service.ts")).toBe("packages/api/src/service.ts");
+
+    const billingRebaser = baseRebaser.withBaseDir(
+      inferReportBaseDir("packages/billing/coverage/lcov.info"),
+    );
+    expect(billingRebaser.rebase("src/service.ts")).toBe("packages/billing/src/service.ts");
   });
 });
 

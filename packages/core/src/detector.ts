@@ -2,6 +2,11 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import type { CoverageReportFormat, Ecosystem } from "@ata/shared";
 import { evaluateExclusion, toPosixPath } from "./exclusions.js";
+import {
+  hasTestDirectorySegment,
+  isDotNetTestCsproj,
+  isDotNetTestSupportCsproj,
+} from "./project-layout.js";
 
 const SKIPPED_DIRS = new Set([
   "node_modules",
@@ -13,6 +18,8 @@ const SKIPPED_DIRS = new Set([
   "TestResults",
   "coverage",
 ]);
+
+const SKIPPED_COVERAGE_SUBDIRS = new Set(["lcov-report", "html", "node_modules", ".git"]);
 
 const NODE_TS_SOURCE_EXTENSIONS = new Set([
   ".ts",
@@ -38,6 +45,8 @@ export interface DetectedProject {
   ecosystem: Ecosystem;
   /** Manifest files found in this directory (e.g., `["package.json", "tsconfig.json"]`, `["DotNetApi.sln"]`). */
   manifests: string[];
+  /** True when the directory is classified as a test-only project (dedicated test folder or test-only .NET project). */
+  isTestProject?: boolean;
 }
 
 export interface DiscoveredReport {
@@ -272,29 +281,6 @@ function toRelativePosix(workspacePath: string, absolutePath: string): string {
   return toPosixPath(rel);
 }
 
-function walkForFiles(rootDir: string, maxDepth = 10, currentDepth = 0): string[] {
-  if (currentDepth > maxDepth) {
-    return [];
-  }
-  const results: string[] = [];
-  let entries: import("node:fs").Dirent[];
-  try {
-    entries = readdirSync(rootDir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-
-  for (const entry of entries) {
-    const fullPath = path.join(rootDir, entry.name);
-    if (entry.isDirectory()) {
-      results.push(...walkForFiles(fullPath, maxDepth, currentDepth + 1));
-    } else if (entry.isFile()) {
-      results.push(fullPath);
-    }
-  }
-  return results;
-}
-
 function inspectReportFile(workspacePath: string, absolutePath: string): DiscoveredReport | null {
   let stats: import("node:fs").Stats;
   try {
@@ -325,40 +311,101 @@ function inspectReportFile(workspacePath: string, absolutePath: string): Discove
   };
 }
 
-function discoverStandardReports(baseDir: string): string[] {
-  const candidates: string[] = [];
-  const fixedPaths = [
-    path.join(baseDir, "coverage", "coverage-final.json"),
-    path.join(baseDir, "coverage", "lcov.info"),
-    path.join(baseDir, "coverage", "cobertura-coverage.xml"),
-    path.join(baseDir, "coverage", "coverage.cobertura.xml"),
-  ];
+function isCoverageReportFileName(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  return (
+    lower === "coverage-final.json" ||
+    lower === "lcov.info" ||
+    lower.endsWith(".lcov") ||
+    lower === "cobertura-coverage.xml" ||
+    lower === "coverage.cobertura.xml" ||
+    lower.endsWith(".cobertura.xml") ||
+    lower === "coverage.json"
+  );
+}
 
-  for (const candidate of fixedPaths) {
-    try {
-      if (statSync(candidate).isFile()) {
-        candidates.push(candidate);
-      }
-    } catch {
-      // Missing report path is expected during auto-discovery.
-    }
+function isTestResultsReportFileName(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  return (
+    lower === "coverage.cobertura.xml" ||
+    lower === "cobertura-coverage.xml" ||
+    lower.endsWith(".cobertura.xml") ||
+    lower === "coverage.json" ||
+    lower === "lcov.info" ||
+    lower.endsWith(".lcov") ||
+    lower === "coverage-final.json"
+  );
+}
+
+function walkCoverageDir(rootDir: string, maxDepth = 6, currentDepth = 0): string[] {
+  if (currentDepth > maxDepth) {
+    return [];
   }
-
-  const testResultsDir = path.join(baseDir, "TestResults");
+  const results: string[] = [];
+  let entries: import("node:fs").Dirent[];
   try {
-    if (statSync(testResultsDir).isDirectory()) {
-      for (const file of walkForFiles(testResultsDir)) {
-        const lower = path.basename(file).toLowerCase();
-        if (lower === "coverage.cobertura.xml" || lower === "coverage.json") {
-          candidates.push(file);
-        }
-      }
-    }
+    entries = readdirSync(rootDir, { withFileTypes: true });
   } catch {
-    // No TestResults directory present.
+    return [];
   }
 
-  return candidates;
+  for (const entry of entries) {
+    const fullPath = path.join(rootDir, entry.name);
+    if (entry.isDirectory()) {
+      if (!SKIPPED_COVERAGE_SUBDIRS.has(entry.name.toLowerCase())) {
+        results.push(...walkCoverageDir(fullPath, maxDepth, currentDepth + 1));
+      }
+    } else if (entry.isFile() && isCoverageReportFileName(entry.name)) {
+      results.push(fullPath);
+    }
+  }
+  return results;
+}
+
+function walkTestResultsDir(rootDir: string, maxDepth = 8, currentDepth = 0): string[] {
+  if (currentDepth > maxDepth) {
+    return [];
+  }
+  const results: string[] = [];
+  let entries: import("node:fs").Dirent[];
+  try {
+    entries = readdirSync(rootDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  for (const entry of entries) {
+    const fullPath = path.join(rootDir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...walkTestResultsDir(fullPath, maxDepth, currentDepth + 1));
+    } else if (entry.isFile() && isTestResultsReportFileName(entry.name)) {
+      results.push(fullPath);
+    }
+  }
+  return results;
+}
+
+function walkForFiles(rootDir: string, maxDepth = 10, currentDepth = 0): string[] {
+  if (currentDepth > maxDepth) {
+    return [];
+  }
+  const results: string[] = [];
+  let entries: import("node:fs").Dirent[];
+  try {
+    entries = readdirSync(rootDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  for (const entry of entries) {
+    const fullPath = path.join(rootDir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...walkForFiles(fullPath, maxDepth, currentDepth + 1));
+    } else if (entry.isFile()) {
+      results.push(fullPath);
+    }
+  }
+  return results;
 }
 
 function expandExplicitReportPath(workspacePath: string, spec: string): string[] {
@@ -410,7 +457,8 @@ export function detectWorkspace(
   const projects: DetectedProject[] = [];
   const sourceFiles: string[] = [];
   const excludedFiles: ExcludedSourceFile[] = [];
-  const projectDirs = new Set<string>([workspacePath]);
+  const discoveredCoverageDirs = new Set<string>();
+  const discoveredTestResultsDirs = new Set<string>();
   const ecosystemSet = new Set<Ecosystem>();
 
   const walk = (dir: string): void => {
@@ -432,6 +480,14 @@ export function detectWorkspace(
       const fullPath = path.join(dir, entry.name);
 
       if (entry.isDirectory()) {
+        if (entry.name === "coverage") {
+          discoveredCoverageDirs.add(fullPath);
+          continue;
+        }
+        if (entry.name === "TestResults") {
+          discoveredTestResultsDirs.add(fullPath);
+          continue;
+        }
         if (!SKIPPED_DIRS.has(entry.name)) {
           walk(fullPath);
         }
@@ -484,17 +540,29 @@ export function detectWorkspace(
       const name = nodeManifests.includes("package.json")
         ? safeReadPackageName(pkgJsonPath, dirFallbackName)
         : dirFallbackName;
+      const isTestProject = relDir !== "." && hasTestDirectorySegment(relDir);
       projects.push({
         path: relDir,
         name,
         ecosystem: "node-ts",
         manifests: nodeManifests,
+        ...(isTestProject ? { isTestProject: true } : {}),
       });
       ecosystemSet.add("node-ts");
-      projectDirs.add(dir);
     }
 
     if (dotnetManifests.length > 0) {
+      const hasSln = dotnetManifests.some((m) => m.endsWith(".sln"));
+      const csprojManifests = dotnetManifests.filter((m) => m.endsWith(".csproj"));
+      let isTestProject = false;
+      if (!hasSln && csprojManifests.length > 0) {
+        isTestProject = csprojManifests.every((manifest) => {
+          const xml = safeReadTextPrefix(path.join(dir, manifest), MAX_HEURISTIC_READ_BYTES);
+          const relCsproj = relDir === "." ? manifest : path.posix.join(relDir, manifest);
+          return isDotNetTestCsproj(manifest, xml) || isDotNetTestSupportCsproj(relCsproj, xml);
+        });
+      }
+
       const primaryManifest =
         dotnetManifests.find((m) => m.endsWith(".sln")) ?? dotnetManifests[0] ?? dirFallbackName;
       const name = path.basename(primaryManifest, path.extname(primaryManifest));
@@ -503,18 +571,23 @@ export function detectWorkspace(
         name,
         ecosystem: "dotnet",
         manifests: dotnetManifests,
+        ...(isTestProject ? { isTestProject: true } : {}),
       });
       ecosystemSet.add("dotnet");
-      projectDirs.add(dir);
     }
   };
 
   walk(workspacePath);
 
-  // Discover standard report paths from workspace root and each detected project dir.
+  // Discover standard report artifacts inside every `coverage/` and `TestResults/` directory at any depth.
   const discoveredReportPaths = new Set<string>();
-  for (const dir of projectDirs) {
-    for (const candidate of discoverStandardReports(dir)) {
+  for (const coverageDir of discoveredCoverageDirs) {
+    for (const candidate of walkCoverageDir(coverageDir)) {
+      discoveredReportPaths.add(path.resolve(candidate));
+    }
+  }
+  for (const testResultsDir of discoveredTestResultsDirs) {
+    for (const candidate of walkTestResultsDir(testResultsDir)) {
       discoveredReportPaths.add(path.resolve(candidate));
     }
   }

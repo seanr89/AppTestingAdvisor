@@ -1,3 +1,4 @@
+import type { PathRebaser } from "@ata/core";
 import { parseCoberturaXml } from "./cobertura-parser.js";
 import {
   buildBranchHitsFromPoints,
@@ -39,6 +40,7 @@ export interface RawDotNetReportInput {
   content: string;
   format?: "cobertura-xml" | "coverlet-json";
   reportPath?: string;
+  pathRebaser?: PathRebaser;
 }
 
 interface MethodBucket {
@@ -301,6 +303,7 @@ export function parseAndAggregateDotNetReports(
     const format = inferDotNetReportFormat(input);
     const options: DotNetParseOptions = {
       ...parseOptions,
+      ...(input.pathRebaser ? { pathRebaser: input.pathRebaser } : {}),
       ...(input.reportPath ? { reportPath: input.reportPath } : {}),
     };
     return format === "cobertura-xml"

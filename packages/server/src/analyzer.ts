@@ -33,6 +33,7 @@ import {
   detectWorkspace,
   getGitChurn,
   getGitDiffLines,
+  inferReportBaseDir,
   isTestFile,
   linkTestFiles,
   rankAndAdviseFiles,
@@ -204,8 +205,9 @@ function parseNodeTsReport(
   pathRebaser: ReturnType<typeof createPathRebaser>,
 ): ParsedCoverageReport {
   const content = readFileSync(report.path, "utf8");
+  const baseDir = inferReportBaseDir(report.relativePath);
   const options = {
-    pathRebaser,
+    pathRebaser: baseDir ? pathRebaser.withBaseDir(baseDir) : pathRebaser,
     reportPath: report.path,
   };
 
@@ -474,10 +476,12 @@ export async function analyzeWorkspace(
         continue;
       }
       try {
+        const baseDir = inferReportBaseDir(report.relativePath);
         rawDotNetInputs.push({
           content: readFileSync(report.path, "utf8"),
           format: report.format,
           reportPath: report.path,
+          ...(baseDir ? { pathRebaser: pathRebaser.withBaseDir(baseDir) } : {}),
         });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
