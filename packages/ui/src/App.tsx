@@ -1,6 +1,7 @@
 import type {
   FileDetailResponse,
   RunLogEvent,
+  TestingSetupGap,
   TransportClient,
   WorkspaceAnalysis,
 } from "@ata/shared";
@@ -16,6 +17,7 @@ import {
   type RunnerLogLine,
 } from "./components/RunnerDrawer";
 import { SourceInspector } from "./components/SourceInspector";
+import { TestingSetupBanner } from "./components/TestingSetupBanner";
 import { WorkspaceBar } from "./components/WorkspaceBar";
 import { WorkspacePickerModal } from "./components/WorkspacePickerModal";
 import { triggerTextDownload, tryCopyToClipboard } from "./lib/export-utils";
@@ -115,6 +117,7 @@ export function App({ transport }: AppProps) {
 
   // T17 Single-file mutation audit state
   const [isRunningMutationAudit, setIsRunningMutationAudit] = useState(false);
+  const [configuringGapId, setConfiguringGapId] = useState<string | null>(null);
   const [mutationNotice, setMutationNotice] = useState<{
     filePath: string;
     message: string;
@@ -311,6 +314,37 @@ export function App({ transport }: AppProps) {
     setFileError(null);
     setMutationNotice(null);
   }, []);
+
+  const handleConfigureTestingSetup = useCallback(
+    async (gap: TestingSetupGap) => {
+      const active = analysisRef.current;
+      if (!active) {
+        return;
+      }
+      setConfiguringGapId(gap.id);
+      try {
+        const response = await transport.configureTestingSetup({
+          workspacePath: active.workspacePath,
+          category: gap.category,
+          projectPath: gap.projectPath,
+          projectName: gap.projectName,
+          ...(gap.ecosystem ? { ecosystem: gap.ecosystem } : {}),
+          diffOnly: diffOnlyRef.current,
+        });
+        setAnalysis(response.analysis);
+        const hintSuffix = response.nextSteps.length > 0 ? ` Next: ${response.nextSteps[0]}` : "";
+        showToast("success", `${response.summary}${hintSuffix}`);
+      } catch (err) {
+        showToast(
+          "error",
+          err instanceof Error ? err.message : "Failed to configure testing setup.",
+        );
+      } finally {
+        setConfiguringGapId(null);
+      }
+    },
+    [showToast, transport],
+  );
 
   const handleExportChecklist = useCallback(
     async (filePath?: string) => {
@@ -733,6 +767,12 @@ export function App({ transport }: AppProps) {
             ) : null}
 
             <KpiStrip analysis={analysis} />
+
+            <TestingSetupBanner
+              gaps={analysis.testingSetupGaps}
+              onConfigureGap={(gap) => void handleConfigureTestingSetup(gap)}
+              configuringGapId={configuringGapId}
+            />
 
             {analysis.warnings.length > 0 ? (
               <div className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/[0.06] px-3.5 py-2 text-[11px] text-amber-200/90">

@@ -15,6 +15,9 @@ import {
   SymbolKindSchema,
   SymbolRecordSchema,
   SymbolVisibilitySchema,
+  TestingSetupGapCategorySchema,
+  TestingSetupGapSchema,
+  TestingSetupGapSeveritySchema,
   WorkspaceAnalysisSchema,
   WorkspaceSummarySchema,
 } from "../schema.js";
@@ -209,6 +212,7 @@ describe("@ata/shared schemas", () => {
 
     expect(parsed.schemaVersion).toBe("1.0.0");
     expect(parsed.warnings).toEqual([]);
+    expect(parsed.testingSetupGaps).toEqual([]);
     expect(parsed.ecosystems).toEqual(["node-ts", "dotnet"]);
     expect(parsed.reports[1]?.isStale).toBe(false);
     expect(parsed.reports[1]?.fileCount).toBe(0);
@@ -392,5 +396,45 @@ describe("@ata/shared schemas", () => {
         entries: [],
       }),
     ).toThrow();
+  });
+
+  it("validates TestingSetupGap schemas and preserves them on WorkspaceAnalysis", () => {
+    expect(TestingSetupGapSeveritySchema.parse("high")).toBe("high");
+    expect(TestingSetupGapCategorySchema.parse("missing-dotnet-test-project")).toBe(
+      "missing-dotnet-test-project",
+    );
+    expect(() => TestingSetupGapSeveritySchema.parse("critical")).toThrow();
+    expect(() => TestingSetupGapCategorySchema.parse("unknown-gap")).toThrow();
+
+    const gap = TestingSetupGapSchema.parse({
+      id: "placeholder-test-script:.",
+      projectPath: ".",
+      projectName: "my-app",
+      ecosystem: "node-ts",
+      category: "placeholder-test-script",
+      severity: "high",
+      title: "Placeholder test script",
+      message: 'The "test" script exits with a placeholder error.',
+      remediationHint: "Configure a real test runner script in package.json.",
+    });
+    expect(gap.ecosystem).toBe("node-ts");
+
+    const parsed = WorkspaceAnalysisSchema.parse({
+      ...createValidWorkspaceAnalysis(),
+      testingSetupGaps: [gap],
+    });
+    expect(parsed.testingSetupGaps).toEqual([gap]);
+
+    const ciGap = TestingSetupGapSchema.parse({
+      id: "missing-ci-test-step:.github/workflows",
+      projectPath: ".github/workflows",
+      projectName: "GitHub Actions CI",
+      category: "missing-ci-test-step",
+      severity: "low",
+      title: "Missing CI test step",
+      message: "No workflow runs automated tests.",
+      remediationHint: "Add a test step to CI.",
+    });
+    expect(ciGap.ecosystem).toBeUndefined();
   });
 });

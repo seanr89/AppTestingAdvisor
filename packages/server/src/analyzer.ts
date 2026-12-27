@@ -29,6 +29,7 @@ import {
   checkWorkspaceStaleness,
   createPathRebaser,
   type DiscoveredReport,
+  detectTestingSetupGaps,
   detectWorkspace,
   getGitChurn,
   getGitDiffLines,
@@ -624,6 +625,14 @@ export async function analyzeWorkspace(
   const ranked = rankAndAdviseFiles(advisoryInputs);
   const fileRecords = ranked.files;
 
+  const testingSetupGaps = detectTestingSetupGaps({
+    workspacePath,
+    projects: detection.projects,
+    sourceFiles: detection.sourceFiles,
+    excludedFiles: detection.excludedFiles,
+    reports: detection.reports,
+  });
+
   const ecosystems = [...new Set<Ecosystem>([...detection.ecosystems])].sort();
   const analysis: WorkspaceAnalysis = {
     schemaVersion: "1.0.0",
@@ -637,6 +646,7 @@ export async function analyzeWorkspace(
     summary: computeWorkspaceSummary(fileRecords, detection.excludedFiles.length, ecosystems),
     files: fileRecords,
     warnings,
+    testingSetupGaps,
   };
 
   const validated = WorkspaceAnalysisSchema.parse(analysis);

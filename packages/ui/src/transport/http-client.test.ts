@@ -76,6 +76,7 @@ describe("HttpTransportClient", () => {
         },
         files: [],
         warnings: [],
+        testingSetupGaps: [],
       }),
     );
 
@@ -169,6 +170,34 @@ describe("HttpTransportClient", () => {
       const headers = init?.headers as Record<string, string> | undefined;
       expect(headers?.[SESSION_TOKEN_HEADER]).toBe("mut-tok-99");
     }
+  });
+
+  it("posts to /api/testing-setup/configure with session token", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(jsonResponse({ applied: true, summary: "Configured" }));
+
+    const client = new HttpTransportClient({ token: "tok-setup", fetchFn: fetchMock });
+    await client.configureTestingSetup({
+      workspacePath: "/repo",
+      category: "missing-dotnet-test-project",
+      projectPath: "dotnet-api",
+      ecosystem: "dotnet",
+    });
+
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toBe("/api/testing-setup/configure");
+    expect(init?.method).toBe("POST");
+    const headers = init?.headers as Record<string, string> | undefined;
+    expect(headers?.[SESSION_TOKEN_HEADER]).toBe("tok-setup");
+    expect(init?.body).toBe(
+      JSON.stringify({
+        workspacePath: "/repo",
+        category: "missing-dotnet-test-project",
+        projectPath: "dotnet-api",
+        ecosystem: "dotnet",
+      }),
+    );
   });
 
   it("subscribes to /api/runs/:id/stream and closes cleanly after terminal SSE event", () => {

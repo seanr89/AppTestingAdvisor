@@ -151,6 +151,7 @@ describe("computeHighRiskKpi", () => {
       },
       files: [makeFile()],
       warnings: [],
+      testingSetupGaps: [],
     } satisfies WorkspaceAnalysis;
 
     expect(computeHighRiskKpi(analysis)).toEqual({
@@ -197,6 +198,7 @@ describe("computeHighRiskKpi", () => {
         }),
       ],
       warnings: [],
+      testingSetupGaps: [],
     } satisfies WorkspaceAnalysis;
 
     expect(computeHighRiskKpi(analysis)).toEqual({
