@@ -2,6 +2,8 @@
 
 A local-first engineering workbench (CLI + Browser Web GUI) that reviews **Node.js / TypeScript** and **.NET (C#)** applications, identifies high-risk testing blind spots (untested error paths, partial branches, zero-coverage entry points, and surviving boundary mutants), and generates actionable test advisories and targeted coding-agent prompts.
 
+![TestBrief Priority Queue workbench displaying polyglot Node.js/TypeScript and .NET coverage KPIs, stale-report badges, and risk-ranked files](./docs/images/workbench-overview.png)
+
 ## Architecture Overview
 
 TestBrief runs entirely on your machine with zero cloud dependencies:
@@ -63,6 +65,34 @@ make clean                                             # Remove dist, tsbuildinf
 ```
 
 Key `Makefile` variables: `REPO`, `REPORT`, `PORT` (`4173`), `UI_PORT` (`5173`), `FORMAT` (`markdown`|`json`), `DIFF` (`0`|`1`), `BASE`, `FAIL_ON_HIGH_RISK` (`0`|`1`), and `NO_OPEN` (`0`|`1`).
+
+## Workbench Walkthrough
+
+Screenshots below are captured against the seeded [`fixtures/polyglot-sample`](./fixtures/polyglot-sample) workspace (combining Node.js/TypeScript and .NET/C# apps).
+
+### Priority Queue & Risk Score Breakdown
+
+Files are ranked by their highest-risk symbol using a transparent, log-damped Risk Score. Hover or focus any score badge to inspect the exact `gapFactor × complexityFactor × churnWeight × visibilityWeight` formula, or switch between **All Files** and **Git Diff Only** in the top bar.
+
+![Priority Queue with the Risk Breakdown popover showing exact factor multipliers for a high-risk TypeScript export](./docs/images/priority-queue-risk-breakdown.png)
+
+### Split Source Inspector & Grouped Advisory Panel
+
+Click any row to open the syntax-highlighted Source Inspector with line/branch coverage gutters, inline partial-branch callouts, linked test files, keyboard gap navigation (`j`/`k`), and grouped advisories.
+
+![Split Source Inspector displaying C# switch and null-coalescing partial-branch callouts alongside the grouped Advisory Panel](./docs/images/source-inspector-advisory.png)
+
+### Targeted Coding-Agent Prompt Export
+
+Click **Copy Agent Prompt** (or **Export Checklist**) to generate a scoped Markdown prompt containing the exact symbol signature, source excerpt, uncovered branches, and test framework context. When clipboard access is unavailable, the **Export Preview** modal lets you review, copy, or download the file directly.
+
+![Targeted Coding Agent Prompt preview modal showing generated Markdown instructions and C# source excerpt](./docs/images/export-prompt-modal.png)
+
+### Live Coverage Runner (SSE)
+
+Click **Run Coverage Now** to execute the detected test command locally with live Server-Sent Events (SSE) output streamed into the collapsible **Live Runner** drawer. When the run completes, TestBrief refreshes workspace analysis automatically.
+
+![Live Runner drawer displaying completed dotnet test coverage output streamed over SSE with exit status 0](./docs/images/runner-drawer.png)
 
 ## End-to-End Walkthroughs
 
