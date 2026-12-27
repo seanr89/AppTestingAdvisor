@@ -7,6 +7,8 @@ import type {
   HealthResponse,
   MutationAuditRequest,
   MutationAuditResponse,
+  PickDirectoryRequest,
+  PickDirectoryResponse,
   RecentWorkspace,
   RunCancelResponse,
   RunLogEvent,
@@ -178,6 +180,13 @@ export class HttpTransportClient implements TransportClient {
   listDirectories(request?: DirectoryListRequest): Promise<DirectoryListResponse> {
     return this.request<DirectoryListResponse>("GET", "/api/fs/directories", {
       params: { path: request?.path },
+    });
+  }
+
+  pickDirectory(request?: PickDirectoryRequest): Promise<PickDirectoryResponse> {
+    return this.request<PickDirectoryResponse>("POST", "/api/fs/pick-directory", {
+      body: request ?? {},
+      mutating: true,
     });
   }
 

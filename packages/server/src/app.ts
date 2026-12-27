@@ -24,6 +24,11 @@ import {
   InvalidWorkspaceError,
   WorkspaceNotFoundError,
 } from "./analyzer.js";
+import {
+  type DirectoryPickerOptions,
+  parsePickDirectoryBody,
+  pickNativeDirectory,
+} from "./directory-picker.js";
 import { handleExportRequest, parseExportRequestBody } from "./export-handler.js";
 import { handleMutationAuditRoute, type MutationAuditOptions } from "./mutation-routes.js";
 import { handleRunRoute } from "./run-routes.js";
@@ -86,6 +91,8 @@ export interface StartServerOptions {
   runnerManager?: RunnerManager;
   /** Optional injected Stryker mutation audit runners/probes for deterministic testing. */
   mutationAudit?: MutationAuditOptions;
+  /** Optional injected native OS folder picker options for deterministic testing. */
+  directoryPicker?: DirectoryPickerOptions;
 }
 
 export interface ServerInstance {
@@ -681,6 +688,29 @@ export async function startServer(options: StartServerOptions = {}): Promise<Ser
             throw error;
           }
         }
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/fs/pick-directory") {
+        let rawBody: unknown;
+        try {
+          rawBody = await readJsonBody(req);
+        } catch (error) {
+          sendError(res, 400, error instanceof Error ? error.message : "Invalid request body.");
+          return;
+        }
+        const parsed = parsePickDirectoryBody(rawBody);
+        if (!parsed.ok) {
+          sendError(res, 400, parsed.error);
+          return;
+        }
+        const pickerResult = await pickNativeDirectory(
+          {
+            initialPath: parsed.value.initialPath ?? activeAnalysis?.workspacePath,
+          },
+          options.directoryPicker,
+        );
+        sendJson(res, 200, pickerResult);
         return;
       }
 

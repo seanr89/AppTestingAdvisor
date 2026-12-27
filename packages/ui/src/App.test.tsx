@@ -96,6 +96,7 @@ function makeTransport(overrides: Partial<TransportClient> = {}): TransportClien
     listDirectories: vi
       .fn()
       .mockResolvedValue({ currentPath: "/repo", parentPath: "/", entries: [] }),
+    pickDirectory: vi.fn().mockResolvedValue({ cancelled: true }),
     selectWorkspace: vi.fn().mockResolvedValue(makeAnalysis([DIFF_FILE, OTHER_FILE], 1)),
     getAnalysis: vi.fn().mockResolvedValue(makeAnalysis([DIFF_FILE, OTHER_FILE], 1)),
     getFileDetail: vi.fn(),

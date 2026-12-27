@@ -237,4 +237,25 @@ describe("HttpTransportClient", () => {
 
     unsubscribe();
   });
+
+  it("posts initialPath and X-ATA-Token to /api/fs/pick-directory", async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(JSON.stringify({ cancelled: false, path: "/Users/dev/App" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    const client = new HttpTransportClient({ token: "pick-tok", fetchFn });
+    const result = await client.pickDirectory({ initialPath: "/Users/dev" });
+
+    expect(result).toEqual({ cancelled: false, path: "/Users/dev/App" });
+    const firstCall = fetchFn.mock.calls[0];
+    expect(firstCall?.[0]).toBe("/api/fs/pick-directory");
+    expect(firstCall?.[1]?.method).toBe("POST");
+    expect(firstCall?.[1]?.body).toBe(JSON.stringify({ initialPath: "/Users/dev" }));
+    expect((firstCall?.[1]?.headers as Record<string, string>)?.[SESSION_TOKEN_HEADER]).toBe(
+      "pick-tok",
+    );
+  });
 });

@@ -44,6 +44,17 @@ export interface DirectoryListRequest {
 
 export type DirectoryListResponse = DirectoryListing;
 
+export interface PickDirectoryRequest {
+  initialPath?: string;
+}
+
+export interface PickDirectoryResponse {
+  cancelled: boolean;
+  path?: string;
+  unavailable?: boolean;
+  reason?: string;
+}
+
 export interface FileDetailResponse {
   file: FileAnalysisRecord;
   content: string;
@@ -138,6 +149,7 @@ export interface TransportClient {
   getHealth(): Promise<HealthResponse>;
   listRecentWorkspaces(): Promise<RecentWorkspace[]>;
   listDirectories(request?: DirectoryListRequest): Promise<DirectoryListResponse>;
+  pickDirectory(request?: PickDirectoryRequest): Promise<PickDirectoryResponse>;
   selectWorkspace(request: WorkspaceSelectRequest): Promise<WorkspaceAnalysis>;
   getAnalysis(workspacePath: string, options?: { diffOnly?: boolean }): Promise<WorkspaceAnalysis>;
   getFileDetail(workspacePath: string, filePath: string): Promise<FileDetailResponse>;

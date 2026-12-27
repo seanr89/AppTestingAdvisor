@@ -31,6 +31,8 @@ export function WorkspacePickerModal({
   const [listing, setListing] = useState<DirectoryListing | null>(null);
   const [pathInput, setPathInput] = useState("");
   const [isLoadingDirs, setIsLoadingDirs] = useState(false);
+  const [isPicking, setIsPicking] = useState(false);
+  const [pickerNotice, setPickerNotice] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -59,6 +61,7 @@ export function WorkspacePickerModal({
     }
     let cancelled = false;
     setError(null);
+    setPickerNotice(null);
 
     transport
       .listRecentWorkspaces()
@@ -111,6 +114,34 @@ export function WorkspacePickerModal({
       setError(err instanceof Error ? err.message : "Failed to open workspace.");
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handlePickNativeFolder = async () => {
+    setIsPicking(true);
+    setError(null);
+    setPickerNotice(null);
+    try {
+      const initialPath =
+        listing?.currentPath || pathInput.trim() || activeWorkspacePath || undefined;
+      const result = await transport.pickDirectory(initialPath ? { initialPath } : undefined);
+      if (result.cancelled) {
+        if (result.unavailable) {
+          setPickerNotice(
+            result.reason ??
+              "Native folder picker is unavailable here. Use the built-in browser or enter a path.",
+          );
+        }
+        return;
+      }
+      if (result.path) {
+        setPathInput(result.path);
+        await handleOpenPath(result.path);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to open system folder picker.");
+    } finally {
+      setIsPicking(false);
     }
   };
 
@@ -234,12 +265,34 @@ export function WorkspacePickerModal({
               />
               <button
                 type="submit"
-                disabled={isLoadingDirs}
-                className="h-8 shrink-0 rounded-md border border-[#2a364a] bg-[#161c28] px-3 text-xs font-medium text-slate-200 transition hover:bg-[#1e2636]"
+                disabled={isLoadingDirs || isPicking || isSubmitting}
+                className="h-8 shrink-0 rounded-md border border-[#2a364a] bg-[#161c28] px-3 text-xs font-medium text-slate-200 transition hover:bg-[#1e2636] disabled:opacity-50"
               >
                 Go
               </button>
+              <button
+                type="button"
+                onClick={() => void handlePickNativeFolder()}
+                disabled={isPicking || isSubmitting}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-sky-500/35 bg-sky-500/10 px-3 text-xs font-medium text-sky-200 transition hover:bg-sky-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-50"
+              >
+                {isPicking ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                {isPicking ? "Opening…" : "Choose Folder…"}
+              </button>
             </form>
+
+            {pickerNotice ? (
+              <div
+                role="status"
+                className="mx-4 mt-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+              >
+                {pickerNotice}
+              </div>
+            ) : null}
 
             {error ? (
               <div
