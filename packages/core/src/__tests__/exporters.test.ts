@@ -133,6 +133,7 @@ function makeWorkspaceAnalysis(files: FileAnalysisRecord[]): WorkspaceAnalysis {
     },
     files,
     warnings: [],
+    testingSetupGaps: [],
   });
 }
 
@@ -367,5 +368,37 @@ describe("exporters", () => {
     expect(json.endsWith("\n")).toBe(true);
     expect(json).toContain('\n  "schemaVersion": "1.0.0"');
     expect(WorkspaceAnalysisSchema.parse(JSON.parse(json))).toEqual(analysis);
+  });
+
+  it("renders Testing Setup Gaps section in Markdown both with files and when files are empty", () => {
+    const gap = {
+      id: "placeholder-test-script:.",
+      projectPath: ".",
+      projectName: "sample",
+      ecosystem: "node-ts" as const,
+      category: "placeholder-test-script" as const,
+      severity: "high" as const,
+      title: "Placeholder test script",
+      message: 'Project "sample" has a placeholder "test" script.',
+      remediationHint: "Configure vitest in package.json.",
+    };
+
+    const withFiles = {
+      ...makeWorkspaceAnalysis([makeBaseFile()]),
+      testingSetupGaps: [gap],
+    };
+    const mdWithFiles = formatMarkdownChecklist(withFiles);
+    expect(mdWithFiles).toContain("## Testing Setup Gaps");
+    expect(mdWithFiles).toContain("**[HIGH]** `.` (`Node/TS`) — Placeholder test script");
+    expect(mdWithFiles).toContain("Hint: Configure vitest in package.json.");
+
+    const withoutFiles = {
+      ...makeWorkspaceAnalysis([]),
+      testingSetupGaps: [gap],
+    };
+    const mdEmpty = formatMarkdownChecklist(withoutFiles);
+    expect(mdEmpty).toContain("## Testing Setup Gaps");
+    expect(mdEmpty).toContain("Placeholder test script");
+    expect(mdEmpty).toContain("_No matching files found for the selected checklist scope._");
   });
 });

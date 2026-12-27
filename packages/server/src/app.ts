@@ -3,8 +3,9 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { RunnerManager } from "@ata/core";
+import { configureTestingSetup, RunnerManager, UnsafeSetupPathError } from "@ata/core";
 import type {
+  ConfigureTestingSetupResponse,
   DirectoryEntry,
   DirectoryListing,
   Ecosystem,
@@ -12,10 +13,15 @@ import type {
   FileDetailResponse,
   HealthResponse,
   SourceLanguage,
+  TestingSetupGapCategory,
   WorkspaceAnalysis,
   WorkspaceSelectRequest,
 } from "@ata/shared";
-import { WorkspaceAnalysisSchema } from "@ata/shared";
+import {
+  EcosystemSchema,
+  TestingSetupGapCategorySchema,
+  WorkspaceAnalysisSchema,
+} from "@ata/shared";
 import {
   type AnalyzeWorkspaceOptions,
   analyzeWorkspace,
@@ -606,6 +612,85 @@ export async function startServer(options: StartServerOptions = {}): Promise<Ser
             sendError(res, 400, error.message);
           } else {
             throw error;
+          }
+        }
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/testing-setup/configure") {
+        if (activeAnalysis === null) {
+          sendError(res, 404, "No active workspace selected.");
+          return;
+        }
+
+        let rawBody: unknown;
+        try {
+          rawBody = await readJsonBody(req);
+        } catch (error) {
+          sendError(res, 400, error instanceof Error ? error.message : "Invalid request body.");
+          return;
+        }
+
+        if (typeof rawBody !== "object" || rawBody === null || Array.isArray(rawBody)) {
+          sendError(res, 400, "Invalid request body: expected JSON object.");
+          return;
+        }
+
+        const body = rawBody as Record<string, unknown>;
+        const categoryParsed = TestingSetupGapCategorySchema.safeParse(body.category);
+        if (!categoryParsed.success) {
+          sendError(res, 400, "Invalid or missing testing setup gap 'category'.");
+          return;
+        }
+
+        const projectPath = typeof body.projectPath === "string" ? body.projectPath.trim() : "";
+        if (projectPath.length === 0) {
+          sendError(res, 400, "Invalid or missing 'projectPath'.");
+          return;
+        }
+
+        const projectName =
+          typeof body.projectName === "string" && body.projectName.trim().length > 0
+            ? body.projectName.trim()
+            : undefined;
+        const ecosystemParsed =
+          body.ecosystem !== undefined ? EcosystemSchema.safeParse(body.ecosystem) : null;
+        if (ecosystemParsed && !ecosystemParsed.success) {
+          sendError(res, 400, "Invalid 'ecosystem' value.");
+          return;
+        }
+        const diffOnly = body.diffOnly === true;
+
+        try {
+          const result = configureTestingSetup({
+            workspacePath: activeAnalysis.workspacePath,
+            category: categoryParsed.data as TestingSetupGapCategory,
+            projectPath,
+            ...(projectName ? { projectName } : {}),
+            ...(ecosystemParsed?.success ? { ecosystem: ecosystemParsed.data } : {}),
+            detectedEcosystems: activeAnalysis.ecosystems,
+          });
+
+          const fullAnalysis = await analyzeWorkspace(
+            activeAnalysis.workspacePath,
+            activeAnalyzeOptions,
+          );
+          activeAnalysis = fullAnalysis;
+
+          const responsePayload: ConfigureTestingSetupResponse = {
+            ...result,
+            analysis: diffOnly ? filterWorkspaceAnalysisByDiff(fullAnalysis) : fullAnalysis,
+          };
+          sendJson(res, 200, responsePayload);
+        } catch (error) {
+          if (error instanceof UnsafeSetupPathError) {
+            sendError(res, 403, error.message);
+          } else {
+            sendError(
+              res,
+              400,
+              error instanceof Error ? error.message : "Failed to configure testing setup.",
+            );
           }
         }
         return;

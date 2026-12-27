@@ -17,6 +17,34 @@ export type AdvisoryCategory = z.infer<typeof AdvisoryCategorySchema>;
 export const AdvisorySeveritySchema = z.enum(["critical", "high", "medium", "low"]);
 export type AdvisorySeverity = z.infer<typeof AdvisorySeveritySchema>;
 
+export const TestingSetupGapCategorySchema = z.enum([
+  "missing-test-script",
+  "placeholder-test-script",
+  "missing-test-runner",
+  "missing-test-files",
+  "missing-coverage-config",
+  "missing-dotnet-test-project",
+  "missing-dotnet-coverage-collector",
+  "missing-ci-test-step",
+]);
+export type TestingSetupGapCategory = z.infer<typeof TestingSetupGapCategorySchema>;
+
+export const TestingSetupGapSeveritySchema = z.enum(["high", "medium", "low"]);
+export type TestingSetupGapSeverity = z.infer<typeof TestingSetupGapSeveritySchema>;
+
+export const TestingSetupGapSchema = z.object({
+  id: z.string().min(1),
+  projectPath: z.string().min(1),
+  projectName: z.string().min(1),
+  ecosystem: EcosystemSchema.optional(),
+  category: TestingSetupGapCategorySchema,
+  severity: TestingSetupGapSeveritySchema,
+  title: z.string().min(1),
+  message: z.string().min(1),
+  remediationHint: z.string().min(1),
+});
+export type TestingSetupGap = z.infer<typeof TestingSetupGapSchema>;
+
 export const BranchKindSchema = z.enum([
   "if",
   "ternary",
@@ -233,6 +261,7 @@ export const WorkspaceAnalysisSchema = z.object({
   summary: WorkspaceSummarySchema,
   files: z.array(FileAnalysisRecordSchema),
   warnings: z.array(z.string()).default([]),
+  testingSetupGaps: z.array(TestingSetupGapSchema).default([]),
 });
 export type WorkspaceAnalysis = z.infer<typeof WorkspaceAnalysisSchema>;
 

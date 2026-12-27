@@ -1,4 +1,6 @@
 import type {
+  ConfigureTestingSetupRequest,
+  ConfigureTestingSetupResponse,
   DirectoryListRequest,
   DirectoryListResponse,
   ExportRequest,
@@ -300,6 +302,15 @@ export class HttpTransportClient implements TransportClient {
 
   exportArtifact(request: ExportRequest): Promise<ExportResponse> {
     return this.request<ExportResponse>("POST", "/api/export", {
+      body: request,
+      mutating: true,
+    });
+  }
+
+  configureTestingSetup(
+    request: ConfigureTestingSetupRequest,
+  ): Promise<ConfigureTestingSetupResponse> {
+    return this.request<ConfigureTestingSetupResponse>("POST", "/api/testing-setup/configure", {
       body: request,
       mutating: true,
     });

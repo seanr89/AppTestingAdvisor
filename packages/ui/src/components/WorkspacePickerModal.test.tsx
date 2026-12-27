@@ -25,6 +25,7 @@ function createMockTransport(overrides: Partial<TransportClient> = {}): Transpor
     cancelRun: vi.fn(),
     subscribeRunLogs: vi.fn(() => () => {}),
     exportArtifact: vi.fn(),
+    configureTestingSetup: vi.fn(),
     ...overrides,
   };
 }

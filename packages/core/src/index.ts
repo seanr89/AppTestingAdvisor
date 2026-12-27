@@ -7,3 +7,5 @@ export * from "./path-rebaser.js";
 export * from "./runner.js";
 export * from "./staleness.js";
 export * from "./test-linker.js";
+export * from "./testing-setup-configurator.js";
+export * from "./testing-setup-detector.js";

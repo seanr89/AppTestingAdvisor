@@ -53,6 +53,7 @@ function makeAnalysis(files: WorkspaceAnalysis["files"], diffFileCount: number):
     },
     files,
     warnings: [],
+    testingSetupGaps: [],
   };
 }
 
@@ -105,6 +106,7 @@ function makeTransport(overrides: Partial<TransportClient> = {}): TransportClien
     cancelRun: vi.fn(),
     subscribeRunLogs: vi.fn().mockReturnValue(() => {}),
     exportArtifact: vi.fn(),
+    configureTestingSetup: vi.fn(),
     ...overrides,
   };
 }
@@ -636,6 +638,122 @@ describe("App Run Mutation Audit (T18)", () => {
         "age >= 18 -> age > 18",
       );
       expect(screen.getByText("9.4")).toBeTruthy();
+    });
+  });
+});
+
+describe("App TestingSetupBanner", () => {
+  it("renders missing testing setup gaps with project paths and remediation hints", async () => {
+    const analysis: WorkspaceAnalysis = {
+      ...makeAnalysis([], 0),
+      testingSetupGaps: [
+        {
+          id: "placeholder-test-script:ts-app",
+          projectPath: "ts-app",
+          projectName: "ts-app",
+          ecosystem: "node-ts",
+          category: "placeholder-test-script",
+          severity: "high",
+          title: "Placeholder test script",
+          message: 'Project "ts-app" has a placeholder "test" script.',
+          remediationHint: 'Replace scripts.test with "vitest run".',
+        },
+        {
+          id: "missing-dotnet-test-project:dotnet-api",
+          projectPath: "dotnet-api",
+          projectName: "DotNetApi",
+          ecosystem: "dotnet",
+          category: "missing-dotnet-test-project",
+          severity: "high",
+          title: "Missing .NET test project",
+          message: "No companion test project found.",
+          remediationHint: "Create a test project with xUnit and coverlet.collector.",
+        },
+      ],
+    };
+
+    render(
+      <App
+        transport={makeTransport({
+          getAnalysis: vi.fn().mockResolvedValue(analysis),
+        })}
+      />,
+    );
+
+    const banner = await screen.findByTestId("testing-setup-banner");
+    expect(banner.textContent).toContain("Missing Testing Setup");
+    expect(banner.textContent).toContain("2 gaps");
+    expect(banner.textContent).toContain("Placeholder test script");
+    expect(banner.textContent).toContain("ts-app");
+    expect(banner.textContent).toContain('Replace scripts.test with "vitest run".');
+    expect(banner.textContent).toContain("Missing .NET test project");
+    expect(banner.textContent).toContain("dotnet-api");
+
+    fireEvent.click(screen.getByRole("button", { name: /Missing Testing Setup/i }));
+    expect(banner.textContent).not.toContain("Placeholder test script");
+  });
+
+  it("triggers configureTestingSetup when clicking Configure and refreshes the banner", async () => {
+    const initialAnalysis: WorkspaceAnalysis = {
+      ...makeAnalysis([], 0),
+      testingSetupGaps: [
+        {
+          id: "placeholder-test-script:ts-app",
+          projectPath: "ts-app",
+          projectName: "ts-app",
+          ecosystem: "node-ts",
+          category: "placeholder-test-script",
+          severity: "high",
+          title: "Placeholder test script",
+          message: 'Project "ts-app" has a placeholder "test" script.',
+          remediationHint: 'Replace scripts.test with "vitest run".',
+        },
+      ],
+    };
+
+    const refreshedAnalysis: WorkspaceAnalysis = {
+      ...makeAnalysis([], 0),
+      testingSetupGaps: [],
+    };
+
+    const configureTestingSetup = vi
+      .fn<TransportClient["configureTestingSetup"]>()
+      .mockResolvedValue({
+        applied: true,
+        summary: 'Configured scripts.test as "vitest run" in ts-app/package.json.',
+        createdFiles: [],
+        modifiedFiles: ["ts-app/package.json"],
+        nextSteps: ["Run `pnpm install` to install added devDependencies."],
+        analysis: refreshedAnalysis,
+      });
+
+    render(
+      <App
+        transport={makeTransport({
+          getAnalysis: vi.fn().mockResolvedValue(initialAnalysis),
+          configureTestingSetup,
+        })}
+      />,
+    );
+
+    const configureButton = await screen.findByRole("button", {
+      name: "Configure Placeholder test script for ts-app",
+    });
+    fireEvent.click(configureButton);
+
+    await waitFor(() => {
+      expect(configureTestingSetup).toHaveBeenCalledWith({
+        workspacePath: "/repo",
+        category: "placeholder-test-script",
+        projectPath: "ts-app",
+        projectName: "ts-app",
+        ecosystem: "node-ts",
+        diffOnly: false,
+      });
+      expect(screen.queryByTestId("testing-setup-banner")).toBeNull();
+      expect(screen.getByTestId("app-toast").textContent).toContain(
+        'Configured scripts.test as "vitest run" in ts-app/package.json.',
+      );
     });
   });
 });

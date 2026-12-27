@@ -240,4 +240,39 @@ describe("ata scan CLI", () => {
     expect(parsed.files.map((f) => f.path)).toEqual(["src/feature.ts"]);
     expect(parsed.files[0]?.inCurrentDiff).toBe(true);
   });
+
+  it("includes testingSetupGaps in JSON and Markdown output when testing setup is missing", async () => {
+    const bareRepo = path.join(tempDir, "bare-repo");
+    mkdirSync(path.join(bareRepo, "src"), { recursive: true });
+    writeFileSync(
+      path.join(bareRepo, "package.json"),
+      JSON.stringify({
+        name: "bare-repo",
+        scripts: { test: 'echo "Error: no test specified" && exit 1' },
+      }),
+    );
+    writeFileSync(path.join(bareRepo, "src", "index.ts"), "export const answer = 42;\n");
+
+    let jsonOut = "";
+    const jsonResult = await runScan([bareRepo, "--format", "json"], {
+      stdout: (chunk) => {
+        jsonOut += chunk;
+      },
+    });
+    expect(jsonResult.exitCode).toBe(0);
+    const parsed = WorkspaceAnalysisSchema.parse(JSON.parse(jsonOut));
+    expect(parsed.testingSetupGaps.some((g) => g.category === "placeholder-test-script")).toBe(
+      true,
+    );
+
+    let mdOut = "";
+    const mdResult = await runScan([bareRepo, "--format", "markdown"], {
+      stdout: (chunk) => {
+        mdOut += chunk;
+      },
+    });
+    expect(mdResult.exitCode).toBe(0);
+    expect(mdOut).toContain("## Testing Setup Gaps");
+    expect(mdOut).toContain("Placeholder test script");
+  });
 });

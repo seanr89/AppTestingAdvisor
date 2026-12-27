@@ -4,6 +4,7 @@ import type {
   Ecosystem,
   FileAnalysisRecord,
   SurvivingMutant,
+  TestingSetupGapCategory,
   WorkspaceAnalysis,
   WorkspaceSummary,
 } from "./schema.js";
@@ -135,6 +136,24 @@ export interface ExportResponse {
   filename?: string;
 }
 
+export interface ConfigureTestingSetupRequest {
+  workspacePath: string;
+  category: TestingSetupGapCategory;
+  projectPath: string;
+  projectName?: string;
+  ecosystem?: Ecosystem;
+  diffOnly?: boolean;
+}
+
+export interface ConfigureTestingSetupResponse {
+  applied: boolean;
+  summary: string;
+  createdFiles: string[];
+  modifiedFiles: string[];
+  nextSteps: string[];
+  analysis: WorkspaceAnalysis;
+}
+
 export interface HealthResponse {
   ok: boolean;
   version: string;
@@ -162,4 +181,7 @@ export interface TransportClient {
     onError?: (error: Error) => void,
   ): () => void;
   exportArtifact(request: ExportRequest): Promise<ExportResponse>;
+  configureTestingSetup(
+    request: ConfigureTestingSetupRequest,
+  ): Promise<ConfigureTestingSetupResponse>;
 }

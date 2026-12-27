@@ -304,6 +304,19 @@ export function formatMarkdownChecklist(
   );
   lines.push("");
 
+  if (normalizedTarget === undefined && analysis.testingSetupGaps.length > 0) {
+    lines.push("## Testing Setup Gaps");
+    lines.push("");
+    for (const gap of analysis.testingSetupGaps) {
+      const ecoPart = gap.ecosystem ? ` (${formatEcosystemBadge(gap.ecosystem)})` : "";
+      lines.push(
+        `- [ ] **[${gap.severity.toUpperCase()}]** \`${gap.projectPath}\`${ecoPart} — ${formatSingleLine(gap.title)}: ${formatSingleLine(gap.message)}`,
+      );
+      lines.push(`  - Hint: ${formatSingleLine(gap.remediationHint)}`);
+    }
+    lines.push("");
+  }
+
   if (orderedFiles.length === 0) {
     lines.push("_No matching files found for the selected checklist scope._");
     return `${lines.join("\n")}\n`;
