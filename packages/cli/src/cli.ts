@@ -177,6 +177,11 @@ export async function runCli(
     };
   }
 
+  const envToken = process.env.ATA_SESSION_TOKEN?.trim();
+  const envAllowedOrigins = process.env.ATA_ALLOWED_ORIGINS?.split(",")
+    .map((origin) => origin.trim())
+    .filter((origin) => origin.length > 0);
+
   const server = await startServer({
     host: LOOPBACK_HOST,
     port: args.port,
@@ -184,6 +189,10 @@ export async function runCli(
     ...(args.reportPaths.length > 0 ? { reportPaths: args.reportPaths } : {}),
     ...(options.storePath ? { storePath: options.storePath } : {}),
     ...(options.staticDir ? { staticDir: options.staticDir } : {}),
+    ...(envToken ? { token: envToken } : {}),
+    ...(envAllowedOrigins && envAllowedOrigins.length > 0
+      ? { allowedOrigins: envAllowedOrigins }
+      : {}),
   });
 
   writeLine(`AppTestingAdvisor listening on ${server.bootstrapUrl}`);

@@ -82,6 +82,8 @@ export interface StartServerOptions {
   storePath?: string;
   /** Optional fixed session token (auto-generated when omitted). */
   token?: string;
+  /** Optional additional loopback-only dev origins (e.g. `http://127.0.0.1:5173` for Vite HMR). */
+  allowedOrigins?: readonly string[];
   /**
    * When true, require the session token on non-health GET API endpoints as well as
    * all mutating endpoints. Defaults to `false` (mutations always require the token).
@@ -528,6 +530,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Ser
 
       const security = verifyRequestSecurity(req, boundPort, token, {
         requireToken: isMutating || (isApiRoute && !isHealthRoute && requireTokenForApiReads),
+        additionalAllowedOrigins: options.allowedOrigins,
       });
       if (!security.allowed) {
         sendError(res, security.statusCode ?? 403, security.error ?? "Forbidden.");

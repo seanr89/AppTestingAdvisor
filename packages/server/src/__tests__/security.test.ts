@@ -289,4 +289,36 @@ describe("HTTP localhost security middleware", () => {
       await locked.close();
     }
   });
+
+  it("allows opted-in loopback dev origins while still rejecting non-loopback origins", async () => {
+    const devServer = await startServer({
+      host: "127.0.0.1",
+      port: 0,
+      storePath: path.join(tempDir, "dev-workspaces.json"),
+      allowedOrigins: ["http://127.0.0.1:5173", "https://evil.example"],
+    });
+    try {
+      const allowedDevOrigin = await rawRequest(devServer.port, {
+        path: "/api/health",
+        headers: { Origin: "http://127.0.0.1:5173" },
+      });
+      expect(allowedDevOrigin.statusCode).toBe(200);
+
+      // Non-loopback origins must NEVER be permitted, even if passed in allowedOrigins.
+      const blockedExternal = await rawRequest(devServer.port, {
+        path: "/api/health",
+        headers: { Origin: "https://evil.example" },
+      });
+      expect(blockedExternal.statusCode).toBe(403);
+
+      // Default server without allowedOrigins still rejects port 5173.
+      const defaultRejectsDev = await rawRequest(instance.port, {
+        path: "/api/health",
+        headers: { Origin: "http://127.0.0.1:5173" },
+      });
+      expect(defaultRejectsDev.statusCode).toBe(403);
+    } finally {
+      await devServer.close();
+    }
+  });
 });

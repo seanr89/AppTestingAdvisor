@@ -66,6 +66,10 @@ dev: build ## Start backend (127.0.0.1:PORT) and Vite HMR UI (127.0.0.1:UI_PORT)
 	@set -eu; \
 	backend_pid=""; \
 	ui_pid=""; \
+	ATA_SESSION_TOKEN="$$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))")"; \
+	ATA_BACKEND_PORT="$(PORT)"; \
+	ATA_ALLOWED_ORIGINS="http://127.0.0.1:$(UI_PORT),http://localhost:$(UI_PORT)"; \
+	export ATA_SESSION_TOKEN ATA_BACKEND_PORT ATA_ALLOWED_ORIGINS; \
 	cleanup() { \
 		trap - INT TERM EXIT; \
 		if [ -n "$$ui_pid" ]; then kill "$$ui_pid" 2>/dev/null || true; fi; \
