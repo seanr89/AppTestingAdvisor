@@ -52,12 +52,35 @@ export function isAllowedHostHeader(hostHeader: string | undefined, expectedPort
 }
 
 /**
+ * Returns true if `origin` is a valid `http://127.0.0.1:<port>` or `http://localhost:<port>` origin.
+ */
+export function isLoopbackHttpOrigin(origin: string): boolean {
+  const trimmed = origin.trim();
+  if (trimmed.length === 0 || trimmed === "null") {
+    return false;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:") {
+    return false;
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  return (hostname === "127.0.0.1" || hostname === "localhost") && parsed.pathname === "/";
+}
+
+/**
  * Validates the HTTP `Origin` header (when present) to block cross-site requests (CSRF).
  * Requests without an `Origin` header (e.g., direct navigation or CLI clients) are allowed.
+ * Optional `additionalAllowedOrigins` are accepted only if they are strict `http://` loopback origins.
  */
 export function isAllowedOriginHeader(
   originHeader: string | undefined,
   expectedPort: number,
+  additionalAllowedOrigins?: readonly string[],
 ): boolean {
   if (originHeader === undefined) {
     return true;
@@ -77,7 +100,23 @@ export function isAllowedOriginHeader(
   if (parsed.protocol !== "http:") {
     return false;
   }
-  return getAllowedHosts(expectedPort).has(parsed.host.toLowerCase());
+  if (getAllowedHosts(expectedPort).has(parsed.host.toLowerCase())) {
+    return true;
+  }
+
+  if (additionalAllowedOrigins && additionalAllowedOrigins.length > 0) {
+    const normalizedCandidate = parsed.origin.toLowerCase();
+    for (const allowed of additionalAllowedOrigins) {
+      if (!isLoopbackHttpOrigin(allowed)) {
+        continue;
+      }
+      if (new URL(allowed.trim()).origin.toLowerCase() === normalizedCandidate) {
+        return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 /**
@@ -294,7 +333,7 @@ export function verifyRequestSecurity(
   req: IncomingMessage,
   expectedPort: number,
   expectedToken: string,
-  options: { requireToken: boolean },
+  options: { requireToken: boolean; additionalAllowedOrigins?: readonly string[] },
 ): SecurityCheckResult {
   if (!isAllowedHostHeader(req.headers.host, expectedPort)) {
     return {
@@ -306,7 +345,7 @@ export function verifyRequestSecurity(
 
   const originHeader =
     typeof req.headers.origin === "string" ? req.headers.origin : req.headers.origin?.[0];
-  if (!isAllowedOriginHeader(originHeader, expectedPort)) {
+  if (!isAllowedOriginHeader(originHeader, expectedPort, options.additionalAllowedOrigins)) {
     return {
       allowed: false,
       statusCode: 403,
