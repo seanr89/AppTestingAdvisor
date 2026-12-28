@@ -179,6 +179,13 @@ export class HttpTransportClient implements TransportClient {
     return this.request<RecentWorkspace[]>("GET", "/api/workspaces/recent");
   }
 
+  removeRecentWorkspace(workspacePath: string): Promise<RecentWorkspace[]> {
+    return this.request<RecentWorkspace[]>("DELETE", "/api/workspaces/recent", {
+      params: { path: workspacePath },
+      mutating: true,
+    });
+  }
+
   listDirectories(request?: DirectoryListRequest): Promise<DirectoryListResponse> {
     return this.request<DirectoryListResponse>("GET", "/api/fs/directories", {
       params: { path: request?.path },

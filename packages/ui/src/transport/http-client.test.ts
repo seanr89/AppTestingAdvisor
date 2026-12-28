@@ -287,4 +287,25 @@ describe("HttpTransportClient", () => {
       "pick-tok",
     );
   });
+
+  it("sends DELETE with encoded path and X-ATA-Token for removeRecentWorkspace", async () => {
+    const remaining = [
+      {
+        path: "/Users/dev/keep",
+        name: "keep",
+        lastOpenedAt: "2026-12-28T10:00:00.000Z",
+        ecosystems: ["node-ts"],
+      },
+    ];
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse(remaining));
+
+    const client = new HttpTransportClient({ token: "del-tok", fetchFn });
+    const result = await client.removeRecentWorkspace("/Users/dev/old repo");
+
+    expect(result).toEqual(remaining);
+    const [url, init] = fetchFn.mock.calls[0] ?? [];
+    expect(url).toBe("/api/workspaces/recent?path=%2FUsers%2Fdev%2Fold+repo");
+    expect(init?.method).toBe("DELETE");
+    expect((init?.headers as Record<string, string>)?.[SESSION_TOKEN_HEADER]).toBe("del-tok");
+  });
 });

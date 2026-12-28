@@ -762,6 +762,38 @@ export async function startServer(options: StartServerOptions = {}): Promise<Ser
         return;
       }
 
+      if (method === "DELETE" && pathname === "/api/workspaces/recent") {
+        let targetPath = url.searchParams.get("path")?.trim() ?? "";
+        if (targetPath.length === 0) {
+          let rawBody: unknown;
+          try {
+            rawBody = await readJsonBody(req);
+          } catch (error) {
+            sendError(res, 400, error instanceof Error ? error.message : "Invalid request body.");
+            return;
+          }
+          if (typeof rawBody === "object" && rawBody !== null && !Array.isArray(rawBody)) {
+            const candidate = (rawBody as Record<string, unknown>).path;
+            if (typeof candidate === "string") {
+              targetPath = candidate.trim();
+            }
+          }
+        }
+
+        if (targetPath.length === 0 || targetPath.includes("\0")) {
+          sendError(
+            res,
+            400,
+            "Invalid remove recent workspace request: non-empty 'path' is required.",
+          );
+          return;
+        }
+
+        const updated = store.remove(targetPath);
+        sendJson(res, 200, updated);
+        return;
+      }
+
       if (method === "GET" && pathname === "/api/fs/directories") {
         const dirQuery = url.searchParams.get("path") ?? undefined;
         try {

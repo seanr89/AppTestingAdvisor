@@ -349,4 +349,65 @@ describe("@ata/server end-to-end API (polyglot-sample)", () => {
     expect(dotnetFiles).toHaveLength(5);
     expect(dotnetFiles.every((f) => f.symbols.length === 0 && f.riskScore === 0)).toBe(true);
   });
+
+  it("removes recent workspaces via query param or JSON body and persists across restarts", async () => {
+    const repoA = path.join(tempDir, "repo-alpha");
+    const repoB = path.join(tempDir, "repo-beta");
+    instance.store.record({
+      path: repoA,
+      name: "repo-alpha",
+      ecosystems: ["node-ts"],
+      lastOpenedAt: "2026-12-28T10:00:00.000Z",
+    });
+    instance.store.record({
+      path: repoB,
+      name: "repo-beta",
+      ecosystems: ["dotnet"],
+      lastOpenedAt: "2026-12-28T11:00:00.000Z",
+    });
+
+    // Missing path returns 400.
+    const missingRes = await fetch(`${instance.url}/api/workspaces/recent`, {
+      method: "DELETE",
+      headers: { "X-ATA-Token": instance.token },
+    });
+    expect(missingRes.status).toBe(400);
+
+    // Delete repoA via ?path= query param.
+    const deleteByQuery = await fetch(
+      `${instance.url}/api/workspaces/recent?path=${encodeURIComponent(repoA)}`,
+      {
+        method: "DELETE",
+        headers: { "X-ATA-Token": instance.token },
+      },
+    );
+    expect(deleteByQuery.status).toBe(200);
+    const afterQuery = (await deleteByQuery.json()) as RecentWorkspace[];
+    expect(afterQuery.map((w) => w.path)).toEqual([repoB]);
+
+    // Restart server pointing at the same storePath to verify persistence.
+    await instance.close();
+    instance = await startServer({
+      host: "127.0.0.1",
+      port: 0,
+      storePath,
+    });
+    const afterRestartRes = await fetch(`${instance.url}/api/workspaces/recent`);
+    expect(afterRestartRes.status).toBe(200);
+    const afterRestart = (await afterRestartRes.json()) as RecentWorkspace[];
+    expect(afterRestart.map((w) => w.path)).toEqual([repoB]);
+
+    // Delete repoB via JSON body.
+    const deleteByBody = await fetch(`${instance.url}/api/workspaces/recent`, {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        "X-ATA-Token": instance.token,
+      },
+      body: JSON.stringify({ path: repoB }),
+    });
+    expect(deleteByBody.status).toBe(200);
+    const afterBody = (await deleteByBody.json()) as RecentWorkspace[];
+    expect(afterBody).toEqual([]);
+  });
 });

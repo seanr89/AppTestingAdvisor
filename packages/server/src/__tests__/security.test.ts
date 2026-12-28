@@ -227,6 +227,40 @@ describe("HTTP localhost security middleware", () => {
     expect(ok.statusCode).toBe(200);
   });
 
+  it("enforces session token and Origin checks on DELETE /api/workspaces/recent", async () => {
+    const targetPath = "/tmp/stale-workspace";
+
+    const missing = await rawRequest(instance.port, {
+      method: "DELETE",
+      path: `/api/workspaces/recent?path=${encodeURIComponent(targetPath)}`,
+    });
+    expect(missing.statusCode).toBe(403);
+
+    const wrong = await rawRequest(instance.port, {
+      method: "DELETE",
+      path: `/api/workspaces/recent?path=${encodeURIComponent(targetPath)}`,
+      headers: { "X-ATA-Token": "wrong-token" },
+    });
+    expect(wrong.statusCode).toBe(403);
+
+    const crossOrigin = await rawRequest(instance.port, {
+      method: "DELETE",
+      path: `/api/workspaces/recent?path=${encodeURIComponent(targetPath)}`,
+      headers: {
+        Origin: "https://evil.example",
+        "X-ATA-Token": instance.token,
+      },
+    });
+    expect(crossOrigin.statusCode).toBe(403);
+
+    const ok = await rawRequest(instance.port, {
+      method: "DELETE",
+      path: `/api/workspaces/recent?path=${encodeURIComponent(targetPath)}`,
+      headers: { "X-ATA-Token": instance.token },
+    });
+    expect(ok.statusCode).toBe(200);
+  });
+
   it("blocks path traversal on /api/file and /api/files/*", async () => {
     const queryTraversal = await rawRequest(instance.port, {
       path: "/api/file?path=../../etc/passwd",
