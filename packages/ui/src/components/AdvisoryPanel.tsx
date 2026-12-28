@@ -6,19 +6,32 @@ import {
   ClipboardCopy,
   Copy,
   Download,
+  ExternalLink,
   FlaskConical,
   Info,
   Loader2,
   ShieldAlert,
   Sparkles,
+  Terminal,
   X,
   Zap,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  buildEditorUri,
+  buildTestRunCommand,
+  type EditorScheme,
+  formatPathLineRef,
+  getEditorLabel,
+} from "../lib/editor";
+import { tryCopyToClipboard } from "../lib/export-utils";
 import { formatLineRange, getSeverityPillClass, groupAdvisoriesByCategory } from "../lib/risk";
 
 export interface AdvisoryPanelProps {
   file: FileAnalysisRecord;
+  workspacePath?: string;
+  editorScheme?: EditorScheme;
+  onNotify?: (tone: "success" | "error" | "info", message: string) => void;
   activeRange?: { startLine: number; endLine: number } | null;
   onSelectAdvisory: (advisory: AdvisoryItem) => void;
   /** File-level Markdown checklist export callback (T15). */
@@ -140,6 +153,9 @@ function DefaultActionBarSlot({
 
 export function AdvisoryPanel({
   file,
+  workspacePath,
+  editorScheme = "vscode",
+  onNotify,
   activeRange = null,
   onSelectAdvisory,
   onExportChecklist,
@@ -153,7 +169,7 @@ export function AdvisoryPanel({
   onDismissMutationNotice,
   headerActions,
 }: AdvisoryPanelProps) {
-  const [copiedPath, setCopiedPath] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -164,22 +180,22 @@ export function AdvisoryPanel({
     };
   }, []);
 
-  const handleCopyPath = useCallback(async (testPath: string) => {
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(testPath);
+  const copyText = useCallback(
+    async (key: string, text: string, successMessage: string) => {
+      const ok = await tryCopyToClipboard(text);
+      if (ok) {
+        setCopiedKey(key);
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+        copyTimerRef.current = window.setTimeout(() => {
+          setCopiedKey((prev) => (prev === key ? null : prev));
+        }, 1500);
       }
-    } catch {
-      // Clipboard API may be unavailable or denied in headless environments; still flash feedback safely.
-    }
-    setCopiedPath(testPath);
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-    }
-    copyTimerRef.current = window.setTimeout(() => {
-      setCopiedPath((prev) => (prev === testPath ? null : prev));
-    }, 1500);
-  }, []);
+      onNotify?.(ok ? "success" : "error", ok ? successMessage : "Unable to access clipboard.");
+    },
+    [onNotify],
+  );
 
   const groups = useMemo(() => groupAdvisoriesByCategory(file.advisories), [file.advisories]);
   const isCleanControl = file.riskScore === 0 && file.advisories.length === 0;
@@ -274,11 +290,13 @@ export function AdvisoryPanel({
         ) : (
           <ul className="mt-2 space-y-1">
             {file.linkedTestFiles.map((testPath) => {
-              const isCopied = copiedPath === testPath;
+              const runCommand = buildTestRunCommand(testPath, file.ecosystem);
+              const isPathCopied = copiedKey === `path:${testPath}`;
+              const isCmdCopied = copiedKey === `cmd:${testPath}`;
               return (
                 <li
                   key={testPath}
-                  className="flex items-center gap-1.5 rounded border border-[#232e40] bg-[#0e131c] px-2 py-1"
+                  className="flex items-center gap-1 rounded border border-[#232e40] bg-[#0e131c] px-2 py-1"
                 >
                   <span
                     className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-slate-200"
@@ -288,15 +306,36 @@ export function AdvisoryPanel({
                   </span>
                   <button
                     type="button"
-                    onClick={() => void handleCopyPath(testPath)}
-                    aria-label={isCopied ? `Copied ${testPath}` : `Copy path ${testPath}`}
-                    title={isCopied ? "Copied!" : "Copy relative path"}
-                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-400 transition hover:bg-slate-800 hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                    onClick={() =>
+                      void copyText(`path:${testPath}`, testPath, `Copied path ${testPath}`)
+                    }
+                    aria-label={isPathCopied ? `Copied ${testPath}` : `Copy path ${testPath}`}
+                    title={isPathCopied ? "Copied!" : "Copy relative path"}
+                    className="inline-flex min-h-[24px] min-w-[24px] shrink-0 items-center justify-center rounded text-slate-400 transition hover:bg-slate-800 hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
                   >
-                    {isCopied ? (
+                    {isPathCopied ? (
                       <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
                     ) : (
                       <Copy className="h-3 w-3" aria-hidden="true" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void copyText(`cmd:${testPath}`, runCommand, `Copied command: ${runCommand}`)
+                    }
+                    aria-label={
+                      isCmdCopied
+                        ? `Copied run command for ${testPath}`
+                        : `Copy run command for ${testPath}`
+                    }
+                    title={isCmdCopied ? "Copied!" : `Copy test command: ${runCommand}`}
+                    className="inline-flex min-h-[24px] min-w-[24px] shrink-0 items-center justify-center rounded text-slate-400 transition hover:bg-slate-800 hover:text-sky-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                  >
+                    {isCmdCopied ? (
+                      <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                    ) : (
+                      <Terminal className="h-3 w-3" aria-hidden="true" />
                     )}
                   </button>
                 </li>
@@ -362,45 +401,92 @@ export function AdvisoryPanel({
                       activeRange.startLine === advisory.startLine &&
                       activeRange.endLine === advisory.endLine;
                     const rangeLabel = formatLineRange(advisory.startLine, advisory.endLine);
+                    const advisoryRef = formatPathLineRef(advisory.filePath, advisory.startLine);
+                    const isRefCopied = copiedKey === `ref:${advisory.id}`;
+                    const advisoryEditorUri = buildEditorUri({
+                      scheme: editorScheme,
+                      workspacePath,
+                      filePath: advisory.filePath,
+                      line: advisory.startLine,
+                    });
+                    const editorLabel = getEditorLabel(editorScheme);
 
                     return (
                       <li key={advisory.id}>
-                        <button
-                          type="button"
-                          onClick={() => onSelectAdvisory(advisory)}
-                          aria-label={`Jump to ${rangeLabel}: ${advisory.title}`}
-                          className={`flex w-full flex-col gap-1.5 rounded-md border p-2.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                        <div
+                          className={`flex items-start gap-1.5 rounded-md border p-2.5 transition ${
                             isActive
                               ? "border-sky-400/60 bg-sky-500/12 shadow-sm shadow-sky-900/30"
                               : "border-[#232e40] bg-[#0e131c] hover:border-[#34445c] hover:bg-[#151d2b]"
                           }`}
                         >
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="rounded border border-slate-700/80 bg-slate-900/80 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-300">
-                              {rangeLabel}
-                            </span>
-                            <span
-                              className={`rounded border px-1.5 py-0.5 text-[9.5px] font-semibold tracking-wide uppercase ${getSeverityPillClass(
-                                advisory.severity,
-                              )}`}
-                            >
-                              {advisory.severity}
-                            </span>
-                            {advisory.symbolName ? (
-                              <span className="truncate font-mono text-[10px] text-slate-400">
-                                {advisory.symbolName}
+                          <button
+                            type="button"
+                            onClick={() => onSelectAdvisory(advisory)}
+                            aria-label={`Jump to ${rangeLabel}: ${advisory.title}`}
+                            className="flex min-w-0 flex-1 flex-col gap-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="rounded border border-slate-700/80 bg-slate-900/80 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-300">
+                                {rangeLabel}
                               </span>
+                              <span
+                                className={`rounded border px-1.5 py-0.5 text-[9.5px] font-semibold tracking-wide uppercase ${getSeverityPillClass(
+                                  advisory.severity,
+                                )}`}
+                              >
+                                {advisory.severity}
+                              </span>
+                              {advisory.symbolName ? (
+                                <span className="truncate font-mono text-[10px] text-slate-400">
+                                  {advisory.symbolName}
+                                </span>
+                              ) : null}
+                            </div>
+
+                            <div className="text-[11.5px] font-medium leading-snug text-slate-100">
+                              {advisory.title}
+                            </div>
+
+                            <p className="text-[11px] leading-relaxed text-slate-400">
+                              {advisory.remediationHint}
+                            </p>
+                          </button>
+
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void copyText(
+                                  `ref:${advisory.id}`,
+                                  advisoryRef,
+                                  `Copied ${advisoryRef}`,
+                                )
+                              }
+                              aria-label={
+                                isRefCopied ? `Copied ${advisoryRef}` : `Copy ${advisoryRef}`
+                              }
+                              title={isRefCopied ? "Copied!" : `Copy ${advisoryRef}`}
+                              className="inline-flex min-h-[24px] min-w-[24px] items-center justify-center rounded text-slate-400 transition hover:bg-slate-800 hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                            >
+                              {isRefCopied ? (
+                                <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                              ) : (
+                                <Copy className="h-3 w-3" aria-hidden="true" />
+                              )}
+                            </button>
+                            {advisoryEditorUri ? (
+                              <a
+                                href={advisoryEditorUri}
+                                aria-label={`Open ${advisoryRef} in ${editorLabel}`}
+                                title={`Open ${advisoryRef} in ${editorLabel}`}
+                                className="inline-flex min-h-[24px] min-w-[24px] items-center justify-center rounded text-slate-400 transition hover:bg-slate-800 hover:text-sky-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                              >
+                                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                              </a>
                             ) : null}
                           </div>
-
-                          <div className="text-[11.5px] font-medium leading-snug text-slate-100">
-                            {advisory.title}
-                          </div>
-
-                          <p className="text-[11px] leading-relaxed text-slate-400">
-                            {advisory.remediationHint}
-                          </p>
-                        </button>
+                        </div>
                       </li>
                     );
                   })}

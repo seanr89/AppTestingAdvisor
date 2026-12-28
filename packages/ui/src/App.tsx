@@ -741,6 +741,8 @@ export function App({ transport }: AppProps) {
             detail={fileDetail}
             isLoading={isLoadingFile}
             error={fileError}
+            workspacePath={analysis.workspacePath}
+            onNotify={showToast}
             onBack={handleBackToQueue}
             onExportChecklist={() => void handleExportChecklist(selectedFilePath)}
             isExportingChecklist={isExportingChecklist}

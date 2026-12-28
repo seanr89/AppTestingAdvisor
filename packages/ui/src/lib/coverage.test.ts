@@ -5,6 +5,7 @@ import {
   computeGapTargets,
   computeHighRiskKpi,
   formatBranchMissedSummary,
+  formatMutantInlineLabel,
 } from "./coverage";
 
 function makeFile(overrides: Partial<FileAnalysisRecord> = {}): FileAnalysisRecord {
@@ -116,6 +117,165 @@ describe("buildLineCoverageMap & computeGapTargets", () => {
         endLineNumber: 4,
         kind: "uncovered-block",
         label: "Uncovered lines 3–4 (2)",
+      },
+    ]);
+  });
+
+  it("includes surviving mutants on 100%-covered lines with distinct label and range", () => {
+    const file = makeFile({
+      coveredLines: [1, 2, 3, 4, 5],
+      uncoveredLines: [],
+      lineHits: { "1": 2, "2": 2, "3": 2, "4": 2, "5": 2 },
+      totalBranches: 0,
+      coveredBranches: 0,
+      branchCoveragePct: 100,
+      branches: [],
+      survivingMutants: [
+        {
+          id: "m1",
+          mutatorName: "EqualityOperator",
+          status: "Survived",
+          original: "a >= b",
+          replacement: "a > b",
+          startLine: 3,
+          endLine: 4,
+        },
+      ],
+    });
+    const map = buildLineCoverageMap(file, 5);
+    const targets = computeGapTargets(map, 5);
+
+    expect(targets).toEqual([
+      {
+        lineNumber: 3,
+        endLineNumber: 4,
+        kind: "surviving-mutant",
+        label: "Surviving mutant: a >= b -> a > b",
+      },
+    ]);
+    expect(
+      formatMutantInlineLabel({
+        id: "m2",
+        mutatorName: "BooleanLiteral",
+        status: "Survived",
+        description: "flipped true to false",
+        startLine: 1,
+        endLine: 1,
+      }),
+    ).toBe("BooleanLiteral: flipped true to false");
+  });
+
+  it("collapses multiple surviving mutants on the same covered line with a (+N more) suffix", () => {
+    const file = makeFile({
+      coveredLines: [1, 2, 3],
+      uncoveredLines: [],
+      lineHits: { "1": 1, "2": 1, "3": 1 },
+      totalBranches: 0,
+      coveredBranches: 0,
+      branchCoveragePct: 100,
+      branches: [],
+      survivingMutants: [
+        {
+          id: "m1",
+          mutatorName: "ArithmeticOperator",
+          status: "Survived",
+          original: "+",
+          replacement: "-",
+          startLine: 2,
+          endLine: 2,
+        },
+        {
+          id: "m2",
+          mutatorName: "BooleanLiteral",
+          status: "Survived",
+          startLine: 2,
+          endLine: 2,
+        },
+      ],
+    });
+    const map = buildLineCoverageMap(file, 3);
+    const targets = computeGapTargets(map, 3);
+
+    expect(targets).toEqual([
+      {
+        lineNumber: 2,
+        endLineNumber: 2,
+        kind: "surviving-mutant",
+        label: "Surviving mutant: + -> - (+1 more)",
+      },
+    ]);
+  });
+
+  it("keeps mixed covered mutants, partial branches, and contiguous uncovered blocks in ascending order", () => {
+    const file = makeFile({
+      coveredLines: [1, 2, 5, 6],
+      uncoveredLines: [3, 4],
+      lineHits: { "1": 2, "2": 2, "3": 0, "4": 0, "5": 2, "6": 2 },
+      branches: [
+        {
+          id: "b1",
+          line: 2,
+          kind: "if",
+          hits: [2, 0],
+          coveredArms: 1,
+          totalArms: 2,
+          isPartial: true,
+        },
+      ],
+      survivingMutants: [
+        {
+          id: "m-covered",
+          mutatorName: "EqualityOperator",
+          status: "Survived",
+          original: "===",
+          replacement: "!==",
+          startLine: 1,
+          endLine: 1,
+        },
+        {
+          id: "m-uncov",
+          mutatorName: "BlockStatement",
+          status: "NoCoverage",
+          startLine: 3,
+          endLine: 3,
+        },
+        {
+          id: "m-end",
+          mutatorName: "BooleanLiteral",
+          status: "Survived",
+          description: "return value negated",
+          startLine: 5,
+          endLine: 5,
+        },
+      ],
+    });
+    const map = buildLineCoverageMap(file, 6);
+    const targets = computeGapTargets(map, 6);
+
+    expect(targets).toEqual([
+      {
+        lineNumber: 1,
+        endLineNumber: 1,
+        kind: "surviving-mutant",
+        label: "Surviving mutant: === -> !==",
+      },
+      {
+        lineNumber: 2,
+        endLineNumber: 2,
+        kind: "partial-branch",
+        label: "1/2 paths executed (false/else path missed)",
+      },
+      {
+        lineNumber: 3,
+        endLineNumber: 4,
+        kind: "uncovered-block",
+        label: "Uncovered lines 3–4 (2)",
+      },
+      {
+        lineNumber: 5,
+        endLineNumber: 5,
+        kind: "surviving-mutant",
+        label: "Surviving mutant (BooleanLiteral): return value negated",
       },
     ]);
   });

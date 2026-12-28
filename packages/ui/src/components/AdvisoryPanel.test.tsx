@@ -228,4 +228,69 @@ describe("AdvisoryPanel component", () => {
     fireEvent.click(screen.getByRole("button", { name: "Dismiss mutation audit notice" }));
     expect(onDismissMutationNotice).toHaveBeenCalledTimes(1);
   });
+
+  it("copies runnable test commands for node-ts and dotnet linked test files", () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const { rerender } = render(<AdvisoryPanel file={makeFile()} onSelectAdvisory={vi.fn()} />);
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Copy run command for ts-app/tests/payment-client.test.ts",
+      }),
+    );
+    expect(writeText).toHaveBeenCalledWith("npx vitest run ts-app/tests/payment-client.test.ts");
+
+    rerender(
+      <AdvisoryPanel
+        file={makeFile({
+          ecosystem: "dotnet",
+          linkedTestFiles: ["dotnet-api.Tests/DiscountCalculatorTests.cs"],
+        })}
+        onSelectAdvisory={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Copy run command for dotnet-api.Tests/DiscountCalculatorTests.cs",
+      }),
+    );
+    expect(writeText).toHaveBeenCalledWith(
+      'dotnet test --filter "FullyQualifiedName~DiscountCalculatorTests"',
+    );
+  });
+
+  it("copies advisory path:line without triggering jump and renders Open in Editor link", () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const onSelectAdvisory = vi.fn();
+    render(
+      <AdvisoryPanel
+        file={makeFile()}
+        workspacePath="/Users/dev/my repo"
+        editorScheme="vscode"
+        onSelectAdvisory={onSelectAdvisory}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy ts-app/src/payment-client.ts:28" }));
+    expect(writeText).toHaveBeenCalledWith("ts-app/src/payment-client.ts:28");
+    expect(onSelectAdvisory).not.toHaveBeenCalled();
+
+    const editorLink = screen.getByRole("link", {
+      name: "Open ts-app/src/payment-client.ts:28 in VS Code",
+    });
+    expect(editorLink.getAttribute("href")).toBe(
+      "vscode://file/Users/dev/my%20repo/ts-app/src/payment-client.ts:28",
+    );
+  });
 });

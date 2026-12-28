@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardCopy,
+  ExternalLink,
   FileCode2,
   GitBranch,
   GitCommitHorizontal,
@@ -19,6 +20,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import {
   buildLineCoverageMap,
   computeGapTargets,
+  formatMutantInlineLabel,
   formatPercent,
   formatRelativeMtime,
   formatScore,
@@ -27,6 +29,16 @@ import {
   type LineCoverageStatus,
   splitPathDirAndName,
 } from "../lib/coverage";
+import {
+  buildEditorUri,
+  EDITOR_SCHEMES,
+  type EditorScheme,
+  formatPathLineRef,
+  getEditorLabel,
+  getStoredEditorScheme,
+  setStoredEditorScheme,
+} from "../lib/editor";
+import { tryCopyToClipboard } from "../lib/export-utils";
 import { formatLineRange } from "../lib/risk";
 import { tokenizeSource } from "../lib/syntax-highlight";
 import { AdvisoryPanel } from "./AdvisoryPanel";
@@ -38,6 +50,10 @@ export interface SourceInspectorProps {
   isLoading: boolean;
   error: string | null;
   onBack: () => void;
+  /** Absolute workspace root path used to build Open in Editor URIs. */
+  workspacePath?: string;
+  /** Optional toast/status notification callback for inline actions. */
+  onNotify?: (tone: "success" | "error" | "info", message: string) => void;
   /** File-level Markdown checklist export callback (T15). */
   onExportChecklist?: () => void;
   isExportingChecklist?: boolean;
@@ -53,16 +69,6 @@ export interface SourceInspectorProps {
   onDismissMutationNotice?: () => void;
   /** Optional action bar override for the Advisory Panel. */
   advisoryHeaderActions?: ReactNode;
-}
-
-function formatMutantInlineLabel(mutant: SurvivingMutant): string {
-  if (mutant.original && mutant.replacement) {
-    return `${mutant.original} -> ${mutant.replacement}`;
-  }
-  if (mutant.description && mutant.description.trim().length > 0) {
-    return `${mutant.mutatorName}: ${mutant.description.trim()}`;
-  }
-  return `Mutant survived: ${mutant.mutatorName}`;
 }
 
 function getLineRowClasses(
@@ -132,6 +138,8 @@ export function SourceInspector({
   isLoading,
   error,
   onBack,
+  workspacePath,
+  onNotify,
   onExportChecklist,
   isExportingChecklist = false,
   onCopyAgentPrompt,
@@ -144,6 +152,10 @@ export function SourceInspector({
   advisoryHeaderActions,
 }: SourceInspectorProps) {
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [editorScheme, setEditorScheme] = useState<EditorScheme>(() => getStoredEditorScheme());
+  const [selectedLine, setSelectedLine] = useState<number | null>(null);
+  const [copiedLineNumber, setCopiedLineNumber] = useState<number | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<{ message: string; ok: boolean } | null>(null);
   const [activeGapIndex, setActiveGapIndex] = useState<number>(-1);
   const [activeAdvisoryRange, setActiveAdvisoryRange] = useState<{
     startLine: number;
@@ -155,6 +167,8 @@ export function SourceInspector({
   } | null>(null);
   const lineRefs = useRef<Map<number, HTMLTableRowElement>>(new Map());
   const flashTimeoutRef = useRef<number | null>(null);
+  const copyTimeoutRef = useRef<number | null>(null);
+  const lastAnnouncementRef = useRef<string>("");
 
   const file = detail?.file ?? null;
 
@@ -196,8 +210,43 @@ export function SourceInspector({
       if (flashTimeoutRef.current !== null) {
         window.clearTimeout(flashTimeoutRef.current);
       }
+      if (copyTimeoutRef.current !== null) {
+        window.clearTimeout(copyTimeoutRef.current);
+      }
     };
   }, []);
+
+  const handleChangeEditorScheme = useCallback((next: EditorScheme) => {
+    setEditorScheme(next);
+    setStoredEditorScheme(next);
+  }, []);
+
+  const handleCopyLineRef = useCallback(
+    async (lineNumber: number) => {
+      if (!file) {
+        return;
+      }
+      setSelectedLine(lineNumber);
+      const ref = formatPathLineRef(file.path, lineNumber);
+      const ok = await tryCopyToClipboard(ref);
+      let message = ok ? `Copied ${ref}` : "Copy failed";
+      if (message === lastAnnouncementRef.current) {
+        message += "\u00A0";
+      }
+      lastAnnouncementRef.current = message;
+      if (copyTimeoutRef.current !== null) {
+        window.clearTimeout(copyTimeoutRef.current);
+      }
+      setCopiedLineNumber(ok ? lineNumber : null);
+      setCopyFeedback({ message, ok });
+      onNotify?.(ok ? "success" : "error", ok ? `Copied ${ref}` : "Unable to access clipboard.");
+      copyTimeoutRef.current = window.setTimeout(() => {
+        setCopiedLineNumber((prev) => (prev === lineNumber ? null : prev));
+        setCopyFeedback(null);
+      }, 1800);
+    },
+    [file, onNotify],
+  );
 
   const scrollToRange = useCallback((startLine: number, endLine: number) => {
     const row = lineRefs.current.get(startLine);
@@ -308,6 +357,14 @@ export function SourceInspector({
     (m) => m.status === "Survived" || m.status === "NoCoverage",
   ).length;
   const hasSurvivingMutants = survivingMutantCount > 0;
+  const activeEditorLine =
+    activeAdvisoryRange?.startLine ?? activeGapTarget?.lineNumber ?? selectedLine ?? 1;
+  const headerEditorUri = buildEditorUri({
+    scheme: editorScheme,
+    workspacePath,
+    filePath: file.path,
+    line: activeEditorLine,
+  });
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-[#1f2837] bg-[#0d1118]">
@@ -369,6 +426,35 @@ export function SourceInspector({
               <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
+
+          {headerEditorUri ? (
+            <div
+              data-testid="open-in-editor-control"
+              className="flex items-center overflow-hidden rounded-md border border-[#2a364a] bg-[#0b0e14] p-0.5"
+            >
+              <a
+                href={headerEditorUri}
+                aria-label={`Open ${file.path}:${activeEditorLine} in ${getEditorLabel(editorScheme)}`}
+                title={`Open ${file.path}:${activeEditorLine} in ${getEditorLabel(editorScheme)}`}
+                className="inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium text-slate-200 transition hover:bg-slate-800 hover:text-sky-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+              >
+                <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="hidden md:inline">Open in Editor</span>
+              </a>
+              <select
+                aria-label="Editor scheme"
+                value={editorScheme}
+                onChange={(e) => handleChangeEditorScheme(e.target.value as EditorScheme)}
+                className="h-6 rounded border-l border-[#2a364a] bg-[#161c28] px-1.5 text-[10.5px] text-slate-300 transition hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+              >
+                {EDITOR_SCHEMES.map((entry) => (
+                  <option key={entry.id} value={entry.id}>
+                    {entry.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
 
           <button
             type="button"
@@ -447,11 +533,27 @@ export function SourceInspector({
             </span>
           ) : null}
         </div>
-        <span className="hidden font-mono text-[10px] text-slate-500 sm:inline">
-          Shortcuts: <kbd className="rounded border border-slate-700 px-1 py-0.25">j</kbd> next gap
-          · <kbd className="rounded border border-slate-700 px-1 py-0.25">k</kbd> prev gap ·{" "}
-          <kbd className="rounded border border-slate-700 px-1 py-0.25">Esc</kbd> queue
-        </span>
+        <div className="flex items-center gap-3">
+          <span
+            role="status"
+            aria-live="polite"
+            data-testid="source-copy-status"
+            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] transition-opacity ${
+              copyFeedback
+                ? copyFeedback.ok
+                  ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-200 opacity-100"
+                  : "border-rose-500/40 bg-rose-500/12 text-rose-200 opacity-100"
+                : "border-transparent opacity-0"
+            }`}
+          >
+            {copyFeedback?.message ?? ""}
+          </span>
+          <span className="hidden font-mono text-[10px] text-slate-500 sm:inline">
+            Shortcuts: <kbd className="rounded border border-slate-700 px-1 py-0.25">j</kbd> next
+            gap · <kbd className="rounded border border-slate-700 px-1 py-0.25">k</kbd> prev gap ·{" "}
+            <kbd className="rounded border border-slate-700 px-1 py-0.25">Esc</kbd> queue
+          </span>
+        </div>
       </div>
 
       {/* Split Panes */}
@@ -581,9 +683,32 @@ export function SourceInspector({
                       )}
                     </td>
 
-                    {/* Line Number */}
-                    <td className="w-12 select-none pr-3 text-right align-top text-[11px] text-slate-600">
-                      {lineNumber}
+                    {/* Line Number (click to copy path:line) */}
+                    <td className="w-14 select-none pr-2 text-right align-top text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyLineRef(lineNumber)}
+                        data-copied={copiedLineNumber === lineNumber ? "true" : undefined}
+                        aria-label={`Copy ${file.path}:${lineNumber}`}
+                        title={
+                          copiedLineNumber === lineNumber
+                            ? `Copied ${file.path}:${lineNumber}`
+                            : `Copy ${file.path}:${lineNumber}`
+                        }
+                        className={`inline-flex min-h-[24px] min-w-[2.5rem] items-center justify-end gap-1 rounded px-1 font-mono text-[11px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                          copiedLineNumber === lineNumber
+                            ? "bg-emerald-500/15 text-emerald-300"
+                            : "text-slate-600 hover:bg-slate-800/70 hover:text-sky-300"
+                        }`}
+                      >
+                        {copiedLineNumber === lineNumber ? (
+                          <Check
+                            className="h-2.5 w-2.5 shrink-0 text-emerald-400"
+                            aria-hidden="true"
+                          />
+                        ) : null}
+                        <span>{lineNumber}</span>
+                      </button>
                     </td>
 
                     {/* Hit Count Column */}
@@ -701,6 +826,9 @@ export function SourceInspector({
             {/* Grouped Advisory Panel (T14/T15) with Action Bar & Copyable Linked Tests */}
             <AdvisoryPanel
               file={file}
+              workspacePath={workspacePath}
+              editorScheme={editorScheme}
+              onNotify={onNotify}
               activeRange={activeAdvisoryRange}
               onSelectAdvisory={handleSelectAdvisory}
               onExportChecklist={onExportChecklist}
@@ -805,6 +933,7 @@ export function SourceInspector({
                 </h3>
                 <span className="font-mono text-[10px] text-slate-500">
                   {partialBranchCount} partial · {file.uncoveredLines.length} uncov
+                  {hasSurvivingMutants ? ` · ${survivingMutantCount} mut` : ""}
                 </span>
               </div>
               {gapTargets.length === 0 ? (
@@ -819,6 +948,7 @@ export function SourceInspector({
                       <li key={`${target.kind}-${target.lineNumber}`}>
                         <button
                           type="button"
+                          data-gap-kind={target.kind}
                           onClick={() => {
                             setActiveAdvisoryRange(null);
                             setActiveGapIndex(index);
@@ -830,7 +960,12 @@ export function SourceInspector({
                               : "border-transparent bg-[#0e131c] text-slate-300 hover:border-[#2a364a] hover:bg-[#171e2b]"
                           }`}
                         >
-                          {target.kind === "partial-branch" ? (
+                          {target.kind === "surviving-mutant" ? (
+                            <Bug
+                              className="mt-0.5 h-3 w-3 shrink-0 text-fuchsia-400"
+                              aria-hidden="true"
+                            />
+                          ) : target.kind === "partial-branch" ? (
                             <GitBranch
                               className="mt-0.5 h-3 w-3 shrink-0 text-amber-400"
                               aria-hidden="true"

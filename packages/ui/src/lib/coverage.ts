@@ -26,8 +26,40 @@ export interface LineCoverageAnnotation {
 export interface GapTarget {
   lineNumber: number;
   endLineNumber: number;
-  kind: "partial-branch" | "uncovered-block";
+  kind: "partial-branch" | "uncovered-block" | "surviving-mutant";
   label: string;
+}
+
+/**
+ * Formats a concise inline label for a surviving mutant pill or tooltip.
+ */
+export function formatMutantInlineLabel(mutant: SurvivingMutant): string {
+  if (mutant.original && mutant.replacement) {
+    return `${mutant.original} -> ${mutant.replacement}`;
+  }
+  if (mutant.description && mutant.description.trim().length > 0) {
+    return `${mutant.mutatorName}: ${mutant.description.trim()}`;
+  }
+  return `Mutant survived: ${mutant.mutatorName}`;
+}
+
+/**
+ * Formats a concise label for one or more surviving mutants occupying the same line.
+ */
+function formatMutantGapLabel(mutants: readonly SurvivingMutant[]): string {
+  const first = mutants[0];
+  if (!first) {
+    return "Surviving mutant";
+  }
+  let base: string;
+  if (first.original && first.replacement) {
+    base = `Surviving mutant: ${first.original} -> ${first.replacement}`;
+  } else if (first.description && first.description.trim().length > 0) {
+    base = `Surviving mutant (${first.mutatorName}): ${first.description.trim()}`;
+  } else {
+    base = `Surviving mutant: ${first.mutatorName}`;
+  }
+  return mutants.length > 1 ? `${base} (+${mutants.length - 1} more)` : base;
 }
 
 export interface HighRiskKpi {
@@ -167,18 +199,6 @@ export function computeGapTargets(
       continue;
     }
 
-    if (info.status === "partial-branch") {
-      const firstPartial = info.partialBranches[0];
-      targets.push({
-        lineNumber: line,
-        endLineNumber: line,
-        kind: "partial-branch",
-        label: firstPartial ? firstPartial.missedSummary : "Partial branch",
-      });
-      line += 1;
-      continue;
-    }
-
     if (info.status === "uncovered") {
       const start = line;
       let end = line;
@@ -195,6 +215,33 @@ export function computeGapTargets(
             : `Uncovered lines ${start}–${end} (${end - start + 1})`,
       });
       line = end + 1;
+      continue;
+    }
+
+    if (info.survivingMutants.length > 0) {
+      const endLineNumber = Math.min(
+        lineCount,
+        Math.max(line, ...info.survivingMutants.map((m) => m.endLine)),
+      );
+      targets.push({
+        lineNumber: line,
+        endLineNumber,
+        kind: "surviving-mutant",
+        label: formatMutantGapLabel(info.survivingMutants),
+      });
+      line += 1;
+      continue;
+    }
+
+    if (info.status === "partial-branch") {
+      const firstPartial = info.partialBranches[0];
+      targets.push({
+        lineNumber: line,
+        endLineNumber: line,
+        kind: "partial-branch",
+        label: firstPartial ? firstPartial.missedSummary : "Partial branch",
+      });
+      line += 1;
       continue;
     }
 
