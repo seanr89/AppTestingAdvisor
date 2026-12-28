@@ -36,6 +36,10 @@ const SKIPPED_SCAN_DIRS = new Set([
   ".git",
   "TestResults",
   "coverage",
+  ".dart_tool",
+  ".fvm",
+  "ephemeral",
+  "Pods",
 ]);
 
 const PLACEHOLDER_TEST_SCRIPT_PATTERNS: readonly RegExp[] = [
@@ -816,6 +820,144 @@ function configureDotNetCoverageCollector(
   };
 }
 
+function isPubspecFlutter(content: string): boolean {
+  return (
+    /^\s*sdk\s*:\s*["']?flutter["']?\s*$/m.test(content) ||
+    /^flutter\s*:/m.test(content) ||
+    /^\s*flutter_test\s*:/m.test(content)
+  );
+}
+
+function configureDartTestDependency(
+  input: ConfigureTestingSetupInput,
+): ConfigureTestingSetupResult {
+  const projectDir = resolveContainedPath(input.workspacePath, input.projectPath);
+  const pubspecPath = path.join(projectDir, "pubspec.yaml");
+  if (!existsSync(pubspecPath)) {
+    throw new Error(`pubspec.yaml not found at ${pubspecPath}`);
+  }
+  const content = readFileSync(pubspecPath, "utf8");
+  const isFlutter = isPubspecFlutter(content);
+  const depName = isFlutter ? "flutter_test" : "test";
+  const relPubspec = toRelPosix(input.workspacePath, pubspecPath);
+
+  const devDepsRe = /^dev_dependencies\s*:\s*\r?\n((?:[ \t]+.*|\r?\n)*)/m;
+  const existingBlock = devDepsRe.exec(content);
+  if (existingBlock && new RegExp(`^[ \\t]+${depName}\\s*:`, "m").test(existingBlock[1] ?? "")) {
+    return {
+      applied: false,
+      summary: `${relPubspec} already declares ${depName} in dev_dependencies.`,
+      createdFiles: [],
+      modifiedFiles: [],
+      nextSteps: [isFlutter ? "Run `flutter pub get`." : "Run `dart pub get`."],
+    };
+  }
+
+  const entry = isFlutter ? "  flutter_test:\n    sdk: flutter\n" : "  test: ^1.25.0\n";
+  let updated: string;
+  if (existingBlock && existingBlock.index !== undefined) {
+    const insertAt = existingBlock.index + existingBlock[0].indexOf("\n") + 1;
+    updated = `${content.slice(0, insertAt)}${entry}${content.slice(insertAt)}`;
+  } else {
+    const separator = content.endsWith("\n") ? "\n" : "\n\n";
+    updated = `${content}${separator}dev_dependencies:\n${entry}`;
+  }
+
+  writeFileSync(pubspecPath, updated, "utf8");
+  return {
+    applied: true,
+    summary: `Added ${depName} to dev_dependencies in ${relPubspec}.`,
+    createdFiles: [],
+    modifiedFiles: [relPubspec],
+    nextSteps: [
+      isFlutter
+        ? "Run `flutter pub get` and `flutter test --coverage`."
+        : "Run `dart pub get` and `dart test --coverage=coverage`.",
+    ],
+  };
+}
+
+function configureDartAnalysisOptions(
+  input: ConfigureTestingSetupInput,
+): ConfigureTestingSetupResult {
+  const projectDir = resolveContainedPath(input.workspacePath, input.projectPath);
+  const analysisPath = path.join(projectDir, "analysis_options.yaml");
+  const relPath = toRelPosix(input.workspacePath, analysisPath);
+  if (existsSync(analysisPath)) {
+    return {
+      applied: false,
+      summary: `${relPath} already exists.`,
+      createdFiles: [],
+      modifiedFiles: [],
+      nextSteps: ["Run `dart analyze` or `flutter analyze`."],
+    };
+  }
+
+  const pubspecPath = path.join(projectDir, "pubspec.yaml");
+  const pubspecContent = existsSync(pubspecPath) ? readFileSync(pubspecPath, "utf8") : "";
+  const isFlutter = isPubspecFlutter(pubspecContent);
+  const content = isFlutter
+    ? "include: package:flutter_lints/flutter.yaml\n\nlinter:\n  rules:\n    avoid_print: true\n"
+    : "include: package:lints/recommended.yaml\n\nlinter:\n  rules:\n    avoid_print: true\n";
+
+  writeFileSync(analysisPath, content, "utf8");
+  return {
+    applied: true,
+    summary: `Created ${relPath}.`,
+    createdFiles: [relPath],
+    modifiedFiles: [],
+    nextSteps: [
+      isFlutter
+        ? "Ensure `flutter_lints` is in dev_dependencies and run `flutter analyze`."
+        : "Ensure `lints` is in dev_dependencies and run `dart analyze`.",
+    ],
+  };
+}
+
+function configureDartTestFiles(input: ConfigureTestingSetupInput): ConfigureTestingSetupResult {
+  const projectDir = resolveContainedPath(input.workspacePath, input.projectPath);
+  const pubspecPath = path.join(projectDir, "pubspec.yaml");
+  const pubspecContent = existsSync(pubspecPath) ? readFileSync(pubspecPath, "utf8") : "";
+  const isFlutter = isPubspecFlutter(pubspecContent);
+
+  const testDir = path.join(projectDir, "test");
+  mkdirSync(testDir, { recursive: true });
+  let fileName = "smoke_test.dart";
+  let targetPath = path.join(testDir, fileName);
+  let counter = 1;
+  while (existsSync(targetPath)) {
+    fileName = `smoke_${counter}_test.dart`;
+    targetPath = path.join(testDir, fileName);
+    counter += 1;
+  }
+
+  const importLine = isFlutter
+    ? "import 'package:flutter_test/flutter_test.dart';"
+    : "import 'package:test/test.dart';";
+  const content = [
+    importLine,
+    "",
+    "void main() {",
+    "  test('smoke test verifies test runner execution', () {",
+    "    expect(true, isTrue);",
+    "  });",
+    "}",
+    "",
+  ].join("\n");
+
+  writeFileSync(targetPath, content, "utf8");
+  const relFile = toRelPosix(input.workspacePath, targetPath);
+  return {
+    applied: true,
+    summary: `Created starter Dart test file ${relFile}.`,
+    createdFiles: [relFile],
+    modifiedFiles: [],
+    nextSteps: [
+      `Replace the placeholder assertion in ${relFile} with tests covering your lib/ modules.`,
+    ],
+  };
+}
+
 function configureCiWorkflow(input: ConfigureTestingSetupInput): ConfigureTestingSetupResult {
   const resolvedRoot = path.resolve(input.workspacePath);
   const workflowsDir = path.join(resolvedRoot, ".github", "workflows");
@@ -843,6 +985,9 @@ function configureCiWorkflow(input: ConfigureTestingSetupInput): ConfigureTestin
       0
     ) {
       ecosystems.add("dotnet");
+    }
+    if (findFilesRecursive(resolvedRoot, (f) => path.basename(f) === "pubspec.yaml").length > 0) {
+      ecosystems.add("flutter-dart");
     }
   }
 
@@ -907,6 +1052,37 @@ function configureCiWorkflow(input: ConfigureTestingSetupInput): ConfigureTestin
     );
   }
 
+  if (ecosystems.has("flutter-dart")) {
+    const pubspecFiles = findFilesRecursive(
+      resolvedRoot,
+      (f) => path.basename(f) === "pubspec.yaml",
+    );
+    const hasFlutter = pubspecFiles.some((filePath) => {
+      try {
+        return isPubspecFlutter(readFileSync(filePath, "utf8"));
+      } catch {
+        return false;
+      }
+    });
+    if (hasFlutter) {
+      lines.push(
+        "      - uses: subosito/flutter-action@v2",
+        "        with:",
+        "          channel: stable",
+        "      - run: flutter pub get",
+        "      - run: flutter analyze",
+        "      - run: flutter test --coverage",
+      );
+    } else {
+      lines.push(
+        "      - uses: dart-lang/setup-dart@v1",
+        "      - run: dart pub get",
+        "      - run: dart analyze",
+        "      - run: dart test --coverage=coverage",
+      );
+    }
+  }
+
   lines.push("");
   writeFileSync(workflowPath, lines.join("\n"), "utf8");
 
@@ -934,13 +1110,19 @@ export function configureTestingSetup(
     case "missing-test-runner":
       return configureNodeTestRunner(input);
     case "missing-test-files":
-      return configureNodeTestFiles(input);
+      return input.ecosystem === "flutter-dart"
+        ? configureDartTestFiles(input)
+        : configureNodeTestFiles(input);
     case "missing-coverage-config":
       return configureNodeCoverage(input);
     case "missing-dotnet-test-project":
       return configureDotNetTestProject(input);
     case "missing-dotnet-coverage-collector":
       return configureDotNetCoverageCollector(input);
+    case "missing-dart-test-dependency":
+      return configureDartTestDependency(input);
+    case "missing-dart-analysis-options":
+      return configureDartAnalysisOptions(input);
     case "missing-ci-test-step":
       return configureCiWorkflow(input);
   }

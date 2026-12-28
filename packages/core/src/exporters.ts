@@ -53,7 +53,14 @@ function normalizePosixPath(value: string): string {
 }
 
 function formatEcosystemBadge(ecosystem: Ecosystem): string {
-  return ecosystem === "dotnet" ? "`.NET`" : "`Node/TS`";
+  switch (ecosystem) {
+    case "dotnet":
+      return "`.NET`";
+    case "flutter-dart":
+      return "`Flutter/Dart`";
+    default:
+      return "`Node/TS`";
+  }
 }
 
 function formatLineRange(startLine: number, endLine: number): string {
@@ -128,6 +135,9 @@ function truncateText(text: string, maxChars: number): string {
 
 function inferCodeFenceLanguage(filePath: string, ecosystem?: Ecosystem): string {
   const lower = filePath.toLowerCase();
+  if (lower.endsWith(".dart")) {
+    return "dart";
+  }
   if (lower.endsWith(".cs")) {
     return "csharp";
   }
@@ -143,7 +153,13 @@ function inferCodeFenceLanguage(filePath: string, ecosystem?: Ecosystem): string
   if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) {
     return "js";
   }
-  return ecosystem === "dotnet" ? "csharp" : "ts";
+  if (ecosystem === "dotnet") {
+    return "csharp";
+  }
+  if (ecosystem === "flutter-dart") {
+    return "dart";
+  }
+  return "ts";
 }
 
 /**
@@ -169,6 +185,27 @@ export function detectTestFrameworkHint(
       return "NUnit";
     }
     return "xUnit / NUnit";
+  }
+
+  if (ecosystem === "flutter-dart") {
+    const hasFlutterTest = /package:flutter_test\/flutter_test\.dart/.test(combined);
+    const hasPackageTest = /package:test\/test\.dart/.test(combined);
+    const hasMocktail = /package:mocktail\/mocktail\.dart/.test(combined);
+    const hasMockito = /package:mockito\//.test(combined);
+    const runner =
+      hasFlutterTest && !hasPackageTest
+        ? "flutter_test"
+        : hasPackageTest && !hasFlutterTest
+          ? "package:test"
+          : "flutter_test / package:test";
+    const mocks: string[] = [];
+    if (hasMocktail) {
+      mocks.push("mocktail");
+    }
+    if (hasMockito) {
+      mocks.push("mockito");
+    }
+    return mocks.length > 0 ? `${runner} + ${mocks.join("/")}` : runner;
   }
 
   const hasVitest = /\bfrom\s+["']vitest["']/.test(combined) || /\bvi\./.test(combined);
@@ -403,7 +440,12 @@ function renderPrompt(params: {
   } = params;
 
   const sections: string[] = [];
-  const ecoLabel = file.ecosystem === "dotnet" ? ".NET (C#)" : "Node/TypeScript";
+  const ecoLabel =
+    file.ecosystem === "dotnet"
+      ? ".NET (C#)"
+      : file.ecosystem === "flutter-dart"
+        ? "Flutter / Dart"
+        : "Node/TypeScript";
   const targetLabel = targetSymbol
     ? `\`${targetSymbol.name}\` (${formatLineRange(targetSymbol.startLine, targetSymbol.endLine)})`
     : `\`${file.path}\` (${formatLineRange(sourceExcerpt.startLine, sourceExcerpt.endLine)})`;

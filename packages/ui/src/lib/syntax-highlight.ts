@@ -211,6 +211,101 @@ const CS_TYPES = new Set([
   "ushort",
 ]);
 
+const DART_KEYWORDS = new Set([
+  "abstract",
+  "as",
+  "assert",
+  "async",
+  "await",
+  "base",
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "covariant",
+  "default",
+  "deferred",
+  "do",
+  "else",
+  "enum",
+  "export",
+  "extends",
+  "extension",
+  "external",
+  "factory",
+  "false",
+  "final",
+  "finally",
+  "for",
+  "get",
+  "hide",
+  "if",
+  "implements",
+  "import",
+  "in",
+  "interface",
+  "is",
+  "late",
+  "library",
+  "mixin",
+  "new",
+  "null",
+  "on",
+  "operator",
+  "part",
+  "required",
+  "rethrow",
+  "return",
+  "sealed",
+  "set",
+  "show",
+  "static",
+  "super",
+  "switch",
+  "sync",
+  "this",
+  "throw",
+  "true",
+  "try",
+  "typedef",
+  "var",
+  "void",
+  "when",
+  "while",
+  "with",
+  "yield",
+]);
+
+const DART_TYPES = new Set([
+  "bool",
+  "double",
+  "dynamic",
+  "int",
+  "num",
+  "Duration",
+  "Exception",
+  "Error",
+  "Future",
+  "Iterable",
+  "List",
+  "Map",
+  "Never",
+  "Object",
+  "RegExp",
+  "Set",
+  "State",
+  "StatelessWidget",
+  "StatefulWidget",
+  "Stream",
+  "String",
+  "Symbol",
+  "Type",
+  "Uri",
+  "Widget",
+]);
+
 function pushToken(tokens: SyntaxToken[], kind: TokenKind, text: string): void {
   if (text.length === 0) {
     return;
@@ -447,6 +542,17 @@ export function tokenizeSource(source: string, language: SourceLanguage): Syntax
     return finalizeOffsets(
       lines.map((line) => {
         const res = tokenizeCodeLine(line, CS_KEYWORDS, CS_TYPES, true, inBlockComment);
+        inBlockComment = res.inBlockComment;
+        return res.tokens;
+      }),
+    );
+  }
+
+  if (language === "dart") {
+    let inBlockComment = false;
+    return finalizeOffsets(
+      lines.map((line) => {
+        const res = tokenizeCodeLine(line, DART_KEYWORDS, DART_TYPES, false, inBlockComment);
         inBlockComment = res.inBlockComment;
         return res.tokens;
       }),

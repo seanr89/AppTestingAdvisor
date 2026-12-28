@@ -3,23 +3,21 @@ import { AlertTriangle, CheckCircle2, FileWarning } from "lucide-react";
 import { formatEcosystemLabel, getCoverageTone } from "../lib/coverage";
 
 export function EcosystemBadge({ ecosystem }: { ecosystem: Ecosystem }) {
-  const isNode = ecosystem === "node-ts";
+  const badgeClass =
+    ecosystem === "node-ts"
+      ? "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[11px] font-medium text-emerald-300"
+      : ecosystem === "flutter-dart"
+        ? "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-cyan-500/30 bg-cyan-500/10 px-1.5 py-0.5 font-mono text-[11px] font-medium text-cyan-300"
+        : "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 font-mono text-[11px] font-medium text-violet-300";
+  const dotClass =
+    ecosystem === "node-ts"
+      ? "h-1.5 w-1.5 rounded-full bg-emerald-400"
+      : ecosystem === "flutter-dart"
+        ? "h-1.5 w-1.5 rotate-45 rounded-[1px] bg-cyan-400"
+        : "h-1.5 w-1.5 rounded-sm bg-violet-400";
   return (
-    <span
-      className={
-        isNode
-          ? "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[11px] font-medium text-emerald-300"
-          : "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 font-mono text-[11px] font-medium text-violet-300"
-      }
-    >
-      <span
-        aria-hidden="true"
-        className={
-          isNode
-            ? "h-1.5 w-1.5 rounded-full bg-emerald-400"
-            : "h-1.5 w-1.5 rounded-sm bg-violet-400"
-        }
-      />
+    <span className={badgeClass}>
+      <span aria-hidden="true" className={dotClass} />
       {formatEcosystemLabel(ecosystem)}
     </span>
   );

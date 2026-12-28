@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type {
+  Ecosystem,
   TestingSetupGap,
   TestingSetupGapCategory,
   TestingSetupGapSeverity,
@@ -67,7 +68,7 @@ const NODE_COVERAGE_CONFIG_RE =
 const JS_TS_EXT_RE = /\.(?:[cm]?[tj]sx?)$/i;
 
 const CI_TEST_STEP_RE =
-  /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test(?::[\w-]+)?\b|\b(?:vitest|jest|mocha)\b|\bdotnet\s+test\b|\bmake\s+(?:-\w+\s+)*(?:test|check)\b|\bnode\s+(?:--[\w-]+\s+)*--test\b/i;
+  /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test(?::[\w-]+)?\b|\b(?:vitest|jest|mocha)\b|\bdotnet\s+test\b|\b(?:flutter|dart)\s+(?:test|analyze)\b|\bmelos\s+run\s+(?:test|analyze)\b|\bmake\s+(?:-\w+\s+)*(?:test|check)\b|\bnode\s+(?:--[\w-]+\s+)*--test\b/i;
 
 const SEVERITY_ORDER: Readonly<Record<TestingSetupGapSeverity, number>> = {
   high: 0,
@@ -167,7 +168,7 @@ function makeGap(
   title: string,
   message: string,
   remediationHint: string,
-  ecosystem?: "node-ts" | "dotnet",
+  ecosystem?: Ecosystem,
 ): TestingSetupGap {
   return {
     id: `${category}:${projectPath}`,
@@ -974,8 +975,122 @@ function detectCiWorkflowGap(input: DetectTestingSetupGapsInput): TestingSetupGa
  * coverage configuration, .NET test projects/collectors, and CI test steps)
  * across detected workspace projects.
  */
+function detectDartGaps(input: DetectTestingSetupGapsInput): TestingSetupGap[] {
+  const { workspacePath, projects, sourceFiles, excludedFiles = [] } = input;
+  const dartProjects = projects.filter((project) => project.ecosystem === "flutter-dart");
+  if (dartProjects.length === 0) {
+    return [];
+  }
+
+  const allDartFiles = new Set<string>();
+  for (const file of sourceFiles) {
+    if (file.endsWith(".dart")) {
+      allDartFiles.add(toPosixPath(file));
+    }
+  }
+  for (const excluded of excludedFiles) {
+    if (excluded.ecosystem === "flutter-dart" || excluded.path.endsWith(".dart")) {
+      allDartFiles.add(toPosixPath(excluded.path));
+    }
+  }
+  const allDartFilesList = [...allDartFiles];
+  const rootHasAnalysisOptions = existsSync(path.join(workspacePath, "analysis_options.yaml"));
+
+  const gaps: TestingSetupGap[] = [];
+  for (const project of dartProjects) {
+    const projectDir =
+      project.path === "." ? workspacePath : path.resolve(workspacePath, project.path);
+    const childDartProjects = dartProjects.filter(
+      (other) => other.path !== project.path && isUnderDir(other.path, project.path),
+    );
+    const ownFiles = allDartFilesList.filter((file) => {
+      if (!isUnderDir(file, project.path)) {
+        return false;
+      }
+      return !childDartProjects.some((child) => isUnderDir(file, child.path));
+    });
+
+    // Skip Melos / multi-package workspace roots with no own lib/ Dart files.
+    const hasOwnLibFiles = ownFiles.some((file) => {
+      const rel = project.path === "." ? file : file.slice(project.path.length + 1);
+      return rel.startsWith("lib/");
+    });
+    if (childDartProjects.length > 0 && !hasOwnLibFiles) {
+      continue;
+    }
+
+    const pubspecContent = readTextFile(path.join(projectDir, "pubspec.yaml")) ?? "";
+    const isFlutter = Boolean(project.isFlutter);
+    const requiredTestDep = isFlutter ? "flutter_test" : "test";
+    const devDepsMatch = /^dev_dependencies\s*:\s*\r?\n((?:[ \t]+.*|\r?\n)*)/m.exec(pubspecContent);
+    const devDepsBlock = devDepsMatch?.[1] ?? "";
+    const hasTestDep = new RegExp(`^[ \\t]+${requiredTestDep}\\s*:`, "m").test(devDepsBlock);
+
+    if (!hasTestDep) {
+      gaps.push(
+        makeGap(
+          project.path,
+          project.name,
+          "missing-dart-test-dependency",
+          "high",
+          `Missing ${requiredTestDep} devDependency`,
+          `${isFlutter ? "Flutter" : "Dart"} project "${project.name}" does not list "${requiredTestDep}" under dev_dependencies in pubspec.yaml.`,
+          isFlutter
+            ? "Add `flutter_test: { sdk: flutter }` under `dev_dependencies` in pubspec.yaml."
+            : "Add `test: ^1.25.0` under `dev_dependencies` in pubspec.yaml.",
+          "flutter-dart",
+        ),
+      );
+    }
+
+    const ownTestFiles = ownFiles.filter((file) => isTestFile(file));
+    const nonTestFiles = ownFiles.filter((file) => !isTestFile(file));
+    const isLeafProject = childDartProjects.length === 0;
+    if ((nonTestFiles.length > 0 || isLeafProject) && ownTestFiles.length === 0) {
+      gaps.push(
+        makeGap(
+          project.path,
+          project.name,
+          "missing-test-files",
+          "high",
+          "No Dart test files found",
+          `Project "${project.name}" does not contain any discovered *_test.dart files under test/.`,
+          "Add unit tests under `test/` (e.g. `test/service_test.dart`) mirroring `lib/`.",
+          "flutter-dart",
+        ),
+      );
+    }
+
+    const hasAnalysisOptions =
+      existsSync(path.join(projectDir, "analysis_options.yaml")) ||
+      (project.path !== "." && rootHasAnalysisOptions);
+    if (!hasAnalysisOptions) {
+      gaps.push(
+        makeGap(
+          project.path,
+          project.name,
+          "missing-dart-analysis-options",
+          "medium",
+          "Missing analysis_options.yaml",
+          `Project "${project.name}" has no analysis_options.yaml linter configuration for ${isFlutter ? "`flutter analyze`" : "`dart analyze`"}.`,
+          isFlutter
+            ? "Create `analysis_options.yaml` with `include: package:flutter_lints/flutter.yaml`."
+            : "Create `analysis_options.yaml` with `include: package:lints/recommended.yaml`.",
+          "flutter-dart",
+        ),
+      );
+    }
+  }
+
+  return gaps;
+}
+
 export function detectTestingSetupGaps(input: DetectTestingSetupGapsInput): TestingSetupGap[] {
-  const gaps: TestingSetupGap[] = [...detectNodeTsGaps(input), ...detectDotNetGaps(input)];
+  const gaps: TestingSetupGap[] = [
+    ...detectNodeTsGaps(input),
+    ...detectDotNetGaps(input),
+    ...detectDartGaps(input),
+  ];
 
   const ciGap = detectCiWorkflowGap(input);
   if (ciGap) {

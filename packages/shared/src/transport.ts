@@ -17,7 +17,8 @@ export type RunMode = "coverage" | "mutation";
 
 export type RunStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
 
-export type SourceLanguage = "typescript" | "javascript" | "csharp" | "json" | "xml" | "text";
+export type SourceLanguage =
+  "typescript" | "javascript" | "csharp" | "dart" | "json" | "xml" | "text";
 
 export interface PathMapping {
   from: string;

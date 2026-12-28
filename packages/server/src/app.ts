@@ -184,6 +184,8 @@ function detectSourceLanguage(filePath: string): SourceLanguage {
       return "javascript";
     case ".cs":
       return "csharp";
+    case ".dart":
+      return "dart";
     case ".json":
       return "json";
     case ".xml":
@@ -207,8 +209,12 @@ function shallowDetectEcosystems(dirPath: string): Ecosystem[] {
 
   const hasNode = entries.some((name) => name === "package.json" || name === "tsconfig.json");
   const hasDotNet = entries.some((name) => name.endsWith(".sln") || name.endsWith(".csproj"));
+  const hasDart = entries.includes("pubspec.yaml");
   if (hasDotNet) {
     ecosystems.push("dotnet");
+  }
+  if (hasDart) {
+    ecosystems.push("flutter-dart");
   }
   if (hasNode) {
     ecosystems.push("node-ts");
@@ -286,7 +292,8 @@ function filterAndSortFiles(
     if (staleOnly && !file.isCoverageStale) {
       return false;
     }
-    if ((ecosystem === "node-ts" || ecosystem === "dotnet") && file.ecosystem !== ecosystem) {
+    const parsedEco = ecosystem ? EcosystemSchema.safeParse(ecosystem) : null;
+    if (parsedEco?.success && file.ecosystem !== parsedEco.data) {
       return false;
     }
     if (search.length > 0 && !file.path.toLowerCase().includes(search)) {

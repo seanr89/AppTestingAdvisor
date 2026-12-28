@@ -275,4 +275,28 @@ describe("ata scan CLI", () => {
     expect(mdOut).toContain("## Testing Setup Gaps");
     expect(mdOut).toContain("Placeholder test script");
   });
+
+  it("scans fixtures/dart-sample outputting clean JSON and Markdown", async () => {
+    const dartFixture = path.resolve(import.meta.dirname, "../../../../fixtures/dart-sample");
+    let jsonOut = "";
+    const jsonResult = await runScan([dartFixture, "--format", "json"], {
+      stdout: (chunk) => {
+        jsonOut += chunk;
+      },
+    });
+    expect(jsonResult.exitCode).toBe(0);
+    const parsed = WorkspaceAnalysisSchema.parse(JSON.parse(jsonOut));
+    expect(parsed.ecosystems).toEqual(["flutter-dart"]);
+    expect(parsed.files.map((f) => f.path)).toEqual(["lib/billing_service.dart"]);
+
+    let mdOut = "";
+    const mdResult = await runScan([dartFixture, "--format", "markdown"], {
+      stdout: (chunk) => {
+        mdOut += chunk;
+      },
+    });
+    expect(mdResult.exitCode).toBe(0);
+    expect(mdOut).toContain("`Flutter/Dart`");
+    expect(mdOut).toContain("lib/billing_service.dart");
+  });
 });

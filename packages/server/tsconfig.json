@@ -9,7 +9,8 @@
     { "path": "../shared" },
     { "path": "../core" },
     { "path": "../adapter-node-ts" },
-    { "path": "../adapter-dotnet" }
+    { "path": "../adapter-dotnet" },
+    { "path": "../adapter-dart" }
   ],
   "include": ["src/**/*.ts"],
   "exclude": ["src/**/__tests__/**", "src/**/*.test.ts", "dist"]

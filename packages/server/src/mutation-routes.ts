@@ -18,21 +18,21 @@ import {
   STRYKER_JS_SETUP_HINT,
 } from "@ata/adapter-node-ts";
 import { type AdvisoryEngineInput, type AdvisorySymbolInput, rankAndAdviseFile } from "@ata/core";
-import type {
-  AdvisoryItem,
-  AdvisorySeverity,
-  Ecosystem,
-  FileAnalysisRecord,
-  MutationAuditRequest,
-  RunStartResponse,
-  SurvivingMutant,
-  SymbolRecord,
-  WorkspaceAnalysis,
-  WorkspaceSummary,
+import {
+  type AdvisoryItem,
+  type AdvisorySeverity,
+  type Ecosystem,
+  EcosystemSchema,
+  type FileAnalysisRecord,
+  type MutationAuditRequest,
+  type RunStartResponse,
+  type SurvivingMutant,
+  type SymbolRecord,
+  type WorkspaceAnalysis,
+  type WorkspaceSummary,
 } from "@ata/shared";
 import { resolveSafeWorkspaceFilePath } from "./security.js";
 
-const VALID_ECOSYSTEMS = new Set<Ecosystem>(["node-ts", "dotnet"]);
 const ACTIVE_MUTANT_STATUSES = new Set<SurvivingMutant["status"]>(["Survived", "NoCoverage"]);
 const SEVERITY_RANK: Readonly<Record<AdvisorySeverity, number>> = {
   critical: 0,
@@ -131,13 +131,15 @@ export function parseMutationAuditBody(
   }
 
   if (obj.ecosystem !== undefined) {
-    if (typeof obj.ecosystem !== "string" || !VALID_ECOSYSTEMS.has(obj.ecosystem as Ecosystem)) {
+    const parsedEco = EcosystemSchema.safeParse(obj.ecosystem);
+    if (!parsedEco.success) {
       return {
         ok: false,
-        error: 'Invalid mutation audit request: "ecosystem" must be "node-ts" or "dotnet".',
+        error:
+          'Invalid mutation audit request: "ecosystem" must be "node-ts", "dotnet", or "flutter-dart".',
       };
     }
-    parsed.ecosystem = obj.ecosystem as Ecosystem;
+    parsed.ecosystem = parsedEco.data;
   }
 
   if (obj.projectPath !== undefined) {
@@ -580,6 +582,13 @@ export async function handleMutationAuditRoute(
     };
     ctx.sendJson(res, 200, payload);
   };
+
+  if (ecosystem === "flutter-dart") {
+    sendUnavailable(
+      "Mutation testing is not supported for Flutter/Dart in TestBrief V1. Use `flutter test --coverage` or `dart test --coverage=coverage` and `flutter analyze` / `dart analyze` instead.",
+    );
+    return true;
+  }
 
   try {
     let survivingMutants: SurvivingMutant[];

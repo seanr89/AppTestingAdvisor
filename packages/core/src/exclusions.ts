@@ -20,6 +20,21 @@ export const DEFAULT_EXCLUSION_PATTERNS: Record<Ecosystem, readonly string[]> = 
     "**/obj/**",
     "**/bin/**",
   ],
+  "flutter-dart": [
+    "**/*.g.dart",
+    "**/*.freezed.dart",
+    "**/*.mocks.dart",
+    "**/*.gr.dart",
+    "**/*.config.dart",
+    "**/*.pb.dart",
+    "**/*.pbenum.dart",
+    "**/*.pbjson.dart",
+    "**/*.pbserver.dart",
+    "**/.dart_tool/**",
+    "**/build/**",
+    "**/.fvm/**",
+    "**/ephemeral/**",
+  ],
 };
 
 export interface ExclusionOptions {
@@ -632,6 +647,32 @@ export function isAutoPropertyDto(content: string): boolean {
   return dtoCount > 0;
 }
 
+const DART_BARREL_STATEMENT_PATTERN =
+  /^(?:library(?:\s+[A-Za-z_][\w.]*)?|export\s+(?:"[^"]*"|'[^']*')(?:\s+(?:show|hide)\s+[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)*)$/;
+
+/**
+ * Returns true if the given Dart source contains exclusively `export '...'` directives
+ * (and optional `library ...;` header) after stripping comments and blank lines.
+ */
+export function isDartBarrelExportFile(content: string): boolean {
+  const withoutComments = stripJsComments(content).trim();
+  if (withoutComments.length === 0) {
+    return false;
+  }
+  const statements = withoutComments
+    .split(";")
+    .map((part) => part.replace(/\s+/g, " ").trim())
+    .filter((part) => part.length > 0);
+  if (statements.length === 0) {
+    return false;
+  }
+  const hasExport = statements.some((stmt) => stmt.startsWith("export "));
+  if (!hasExport) {
+    return false;
+  }
+  return statements.every((stmt) => DART_BARREL_STATEMENT_PATTERN.test(stmt));
+}
+
 /**
  * Evaluates whether a file path (and optional content) should be excluded as noise.
  */
@@ -675,6 +716,19 @@ export function evaluateExclusion(
     return {
       excluded: true,
       reason: "Barrel re-export file (index.ts)",
+    };
+  }
+
+  if (
+    checkBarrel &&
+    ecosystem === "flutter-dart" &&
+    options.content !== undefined &&
+    posixPath.endsWith(".dart") &&
+    isDartBarrelExportFile(options.content)
+  ) {
+    return {
+      excluded: true,
+      reason: "Barrel export-only Dart file",
     };
   }
 

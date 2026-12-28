@@ -570,12 +570,53 @@ export function detectRunnerCommands(
         dotnetTier.set(cmd, 1);
         commands.push(cmd);
       }
+      continue;
+    }
+
+    if (project.ecosystem === "flutter-dart") {
+      if (project.isFlutter) {
+        commands.push({
+          command: "flutter",
+          args: ["test", "--coverage"],
+          cwd: projectDir,
+          ecosystem: "flutter-dart",
+          label: `flutter test coverage (${project.name})`,
+        });
+        commands.push({
+          command: "flutter",
+          args: ["analyze"],
+          cwd: projectDir,
+          ecosystem: "flutter-dart",
+          label: `flutter analyze (${project.name})`,
+        });
+      } else {
+        commands.push({
+          command: "dart",
+          args: ["test", "--coverage=coverage"],
+          cwd: projectDir,
+          ecosystem: "flutter-dart",
+          label: `dart test coverage (${project.name})`,
+        });
+        commands.push({
+          command: "dart",
+          args: ["analyze"],
+          cwd: projectDir,
+          ecosystem: "flutter-dart",
+          label: `dart analyze (${project.name})`,
+        });
+      }
     }
   }
 
   // Sort so `.sln` files covering test projects precede dedicated test `.csproj` projects,
   // which in turn precede test-less `.sln` files (when tests live outside the `.sln`).
+  // Coverage test commands always sort ahead of static-check `analyze` commands.
   commands.sort((a, b) => {
+    const aIsAnalyze = a.args[0] === "analyze";
+    const bIsAnalyze = b.args[0] === "analyze";
+    if (aIsAnalyze !== bIsAnalyze) {
+      return aIsAnalyze ? 1 : -1;
+    }
     const aTier = dotnetTier.get(a);
     const bTier = dotnetTier.get(b);
     if (aTier !== undefined && bTier !== undefined && aTier !== bTier) {

@@ -68,7 +68,14 @@ export interface HighRiskKpi {
 }
 
 export function formatEcosystemLabel(ecosystem: Ecosystem): string {
-  return ecosystem === "node-ts" ? "Node/TS" : ".NET";
+  switch (ecosystem) {
+    case "node-ts":
+      return "Node/TS";
+    case "dotnet":
+      return ".NET";
+    case "flutter-dart":
+      return "Flutter/Dart";
+  }
 }
 
 export function formatPercent(value: number): string {

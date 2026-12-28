@@ -12,16 +12,17 @@ import {
   toPosixPath,
   UnsafeCommandError,
 } from "@ata/core";
-import type {
-  DetectedRunnerCommand,
-  Ecosystem,
-  RunCancelResponse,
-  RunCommandsResponse,
-  RunLogEvent,
-  RunMode,
-  RunStartRequest,
-  RunStartResponse,
-  WorkspaceAnalysis,
+import {
+  type DetectedRunnerCommand,
+  type Ecosystem,
+  EcosystemSchema,
+  type RunCancelResponse,
+  type RunCommandsResponse,
+  type RunLogEvent,
+  type RunMode,
+  type RunStartRequest,
+  type RunStartResponse,
+  type WorkspaceAnalysis,
 } from "@ata/shared";
 import {
   extractSessionToken,
@@ -50,7 +51,6 @@ export interface RunRouteContext {
   registerSseClose: (closeFn: () => void) => () => void;
 }
 
-const VALID_ECOSYSTEMS = new Set<Ecosystem>(["node-ts", "dotnet"]);
 const VALID_MODES = new Set<RunMode>(["coverage", "mutation"]);
 
 function isTerminalEvent(event: RunLogEvent): boolean {
@@ -131,13 +131,14 @@ export function parseRunStartBody(
   const request: ParsedRunStartRequest = { workspacePath };
 
   if (obj.ecosystem !== undefined) {
-    if (typeof obj.ecosystem !== "string" || !VALID_ECOSYSTEMS.has(obj.ecosystem as Ecosystem)) {
+    const parsedEco = EcosystemSchema.safeParse(obj.ecosystem);
+    if (!parsedEco.success) {
       return {
         ok: false,
-        error: 'Invalid run request: "ecosystem" must be "node-ts" or "dotnet".',
+        error: 'Invalid run request: "ecosystem" must be "node-ts", "dotnet", or "flutter-dart".',
       };
     }
-    request.ecosystem = obj.ecosystem as Ecosystem;
+    request.ecosystem = parsedEco.data;
   }
 
   if (obj.projectPath !== undefined) {
