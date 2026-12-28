@@ -1,5 +1,6 @@
 import type {
   BranchSpan,
+  CoverageReportFormat,
   Ecosystem,
   FileAnalysisRecord,
   SurvivingMutant,
@@ -76,6 +77,36 @@ export function formatEcosystemLabel(ecosystem: Ecosystem): string {
     case "flutter-dart":
       return "Flutter/Dart";
   }
+}
+
+export function formatReportFormatLabel(format: CoverageReportFormat): string {
+  switch (format) {
+    case "istanbul-json":
+      return "Istanbul JSON";
+    case "lcov":
+      return "LCOV";
+    case "cobertura-xml":
+      return "Cobertura XML";
+    case "coverlet-json":
+      return "Coverlet JSON";
+  }
+}
+
+export function formatReportTimestamp(iso: string | undefined): string {
+  if (!iso) {
+    return "Unknown";
+  }
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) {
+    return "Unknown";
+  }
+  return new Date(ms).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 export function formatPercent(value: number): string {

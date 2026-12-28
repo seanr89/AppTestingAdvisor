@@ -9,6 +9,7 @@ import type {
 } from "@ata/shared";
 import { AlertTriangle, CheckCircle2, Info, Loader2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AnalysisWarningsBanner } from "./components/AnalysisWarningsBanner";
 import { EmptyState } from "./components/EmptyState";
 import { ExportPreviewModal } from "./components/ExportPreviewModal";
 import { KpiStrip } from "./components/KpiStrip";
@@ -832,20 +833,7 @@ export function App({ transport }: AppProps) {
               configuringGapId={configuringGapId}
             />
 
-            {analysis.warnings.length > 0 ? (
-              <div className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/[0.06] px-3.5 py-2 text-[11px] text-amber-200/90">
-                <AlertTriangle
-                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400"
-                  aria-hidden="true"
-                />
-                <span className="truncate">{analysis.warnings[0]}</span>
-                {analysis.warnings.length > 1 ? (
-                  <span className="shrink-0 font-mono text-amber-300/80">
-                    +{analysis.warnings.length - 1} more
-                  </span>
-                ) : null}
-              </div>
-            ) : null}
+            <AnalysisWarningsBanner key={analysis.workspacePath} warnings={analysis.warnings} />
 
             <PriorityQueue
               files={analysis.files}
