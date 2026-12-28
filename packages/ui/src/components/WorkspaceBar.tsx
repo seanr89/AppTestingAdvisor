@@ -13,7 +13,8 @@ import {
   Terminal,
 } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { EcosystemBadge, FreshnessPill } from "./Badges";
+import { EcosystemBadge } from "./Badges";
+import { ReportDiagnosticsPopover } from "./ReportDiagnosticsPopover";
 
 export interface CoverageRunOptions {
   ecosystem?: Ecosystem;
@@ -245,9 +246,11 @@ export function WorkspaceBar({
             </div>
 
             <div className="hidden sm:flex">
-              <FreshnessPill
-                staleFileCount={analysis.summary.staleFileCount}
-                reportCount={analysis.reports.length}
+              <ReportDiagnosticsPopover
+                analysis={analysis}
+                isStartingRun={isStartingRun}
+                isRunActive={isRunActive}
+                {...(onRunCoverage ? { onRunCoverage: handlePrimaryRun } : {})}
               />
             </div>
           </div>

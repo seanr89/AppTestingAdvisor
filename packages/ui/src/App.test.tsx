@@ -894,3 +894,70 @@ describe("App TestingSetupBanner", () => {
     });
   });
 });
+
+describe("App expandable warnings and report diagnostics", () => {
+  it("expands all analysis warnings and opens loaded coverage report diagnostics popover", async () => {
+    const analysis: WorkspaceAnalysis = {
+      ...makeAnalysis([DIFF_FILE, OTHER_FILE], 1),
+      warnings: [
+        "Roslyn analyzer fallback used for dotnet-api.",
+        "Skipped malformed coverage report at reports/legacy.xml.",
+      ],
+      reports: [
+        {
+          format: "istanbul-json",
+          ecosystem: "node-ts",
+          path: "golden-reports/coverage-final.json",
+          generatedAt: "2026-12-26T00:00:00.000Z",
+          isStale: true,
+          fileCount: 2,
+        },
+        {
+          format: "lcov",
+          ecosystem: "node-ts",
+          path: "ts-app/coverage/lcov.info",
+          isStale: false,
+          fileCount: 1,
+        },
+      ],
+      summary: {
+        ...makeAnalysis([DIFF_FILE, OTHER_FILE], 1).summary,
+        excludedFiles: 4,
+      },
+    };
+
+    render(
+      <App
+        transport={makeTransport({
+          getAnalysis: vi.fn().mockResolvedValue(analysis),
+        })}
+      />,
+    );
+
+    const warningsBanner = await screen.findByTestId("analysis-warnings-banner");
+    expect(warningsBanner.textContent).toContain("+1 more");
+    expect(warningsBanner.textContent).not.toContain("Skipped malformed coverage report");
+
+    const warningToggle = warningsBanner.querySelector("button");
+    expect(warningToggle).toBeTruthy();
+    if (warningToggle) {
+      fireEvent.click(warningToggle);
+    }
+
+    await waitFor(() => {
+      expect(warningsBanner.textContent).toContain("Roslyn analyzer fallback used for dotnet-api.");
+      expect(warningsBanner.textContent).toContain(
+        "Skipped malformed coverage report at reports/legacy.xml.",
+      );
+    });
+
+    const diagnosticsTrigger = screen.getByTestId("report-diagnostics-trigger");
+    fireEvent.click(diagnosticsTrigger);
+
+    const panel = screen.getByTestId("report-diagnostics-panel");
+    expect(panel.textContent).toContain("golden-reports/coverage-final.json");
+    expect(panel.textContent).toContain("ts-app/coverage/lcov.info");
+    expect(panel.textContent).toContain("Excluded noise files");
+    expect(panel.textContent).toContain("4");
+  });
+});
