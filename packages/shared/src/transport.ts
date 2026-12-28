@@ -167,6 +167,7 @@ export interface HealthResponse {
 export interface TransportClient {
   getHealth(): Promise<HealthResponse>;
   listRecentWorkspaces(): Promise<RecentWorkspace[]>;
+  removeRecentWorkspace(workspacePath: string): Promise<RecentWorkspace[]>;
   listDirectories(request?: DirectoryListRequest): Promise<DirectoryListResponse>;
   pickDirectory(request?: PickDirectoryRequest): Promise<PickDirectoryResponse>;
   selectWorkspace(request: WorkspaceSelectRequest): Promise<WorkspaceAnalysis>;

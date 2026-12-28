@@ -7,6 +7,7 @@ import {
   FolderGit2,
   FolderOpen,
   Loader2,
+  Trash2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
@@ -33,6 +34,7 @@ export function WorkspacePickerModal({
   const [isLoadingDirs, setIsLoadingDirs] = useState(false);
   const [isPicking, setIsPicking] = useState(false);
   const [pickerNotice, setPickerNotice] = useState<string | null>(null);
+  const [removingPath, setRemovingPath] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -117,6 +119,19 @@ export function WorkspacePickerModal({
     }
   };
 
+  const handleRemoveRecent = async (targetPath: string) => {
+    setRemovingPath(targetPath);
+    setError(null);
+    try {
+      const updated = await transport.removeRecentWorkspace(targetPath);
+      setRecent(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to remove recent workspace.");
+    } finally {
+      setRemovingPath((prev) => (prev === targetPath ? null : prev));
+    }
+  };
+
   const handlePickNativeFolder = async () => {
     setIsPicking(true);
     setError(null);
@@ -197,42 +212,61 @@ export function WorkspacePickerModal({
                 <ul className="space-y-1">
                   {recent.map((item) => {
                     const isActive = item.path === activeWorkspacePath;
+                    const isRemoving = removingPath === item.path;
                     return (
                       <li key={item.path}>
-                        <button
-                          type="button"
-                          disabled={isSubmitting}
-                          onClick={() => void handleOpenPath(item.path)}
-                          className={`w-full rounded-lg border px-2.5 py-2 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                        <div
+                          className={`group flex items-start gap-1 rounded-lg border transition ${
                             isActive
                               ? "border-sky-500/40 bg-sky-500/10"
                               : "border-transparent hover:border-[#253042] hover:bg-[#141a25]"
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="truncate font-mono text-xs font-medium text-slate-100">
-                              {item.name}
-                            </span>
-                            {isActive ? (
-                              <span className="rounded bg-sky-500/20 px-1 py-0.5 text-[9px] font-semibold text-sky-300 uppercase">
-                                Active
-                              </span>
-                            ) : null}
-                          </div>
-                          <p
-                            className="mt-0.5 truncate font-mono text-[10px] text-slate-500"
-                            title={item.path}
+                          <button
+                            type="button"
+                            disabled={isSubmitting || isRemoving}
+                            onClick={() => void handleOpenPath(item.path)}
+                            className="min-w-0 flex-1 px-2.5 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
                           >
-                            {item.path}
-                          </p>
-                          {item.ecosystems.length > 0 ? (
-                            <div className="mt-1.5 flex flex-wrap gap-1">
-                              {item.ecosystems.map((eco) => (
-                                <EcosystemBadge key={eco} ecosystem={eco} />
-                              ))}
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate font-mono text-xs font-medium text-slate-100">
+                                {item.name}
+                              </span>
+                              {isActive ? (
+                                <span className="rounded bg-sky-500/20 px-1 py-0.5 text-[9px] font-semibold text-sky-300 uppercase">
+                                  Active
+                                </span>
+                              ) : null}
                             </div>
-                          ) : null}
-                        </button>
+                            <p
+                              className="mt-0.5 truncate font-mono text-[10px] text-slate-500"
+                              title={item.path}
+                            >
+                              {item.path}
+                            </p>
+                            {item.ecosystems.length > 0 ? (
+                              <div className="mt-1.5 flex flex-wrap gap-1">
+                                {item.ecosystems.map((eco) => (
+                                  <EcosystemBadge key={eco} ecosystem={eco} />
+                                ))}
+                              </div>
+                            ) : null}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSubmitting || isRemoving}
+                            onClick={() => void handleRemoveRecent(item.path)}
+                            aria-label={`Remove ${item.name} from recent workspaces`}
+                            title={`Remove ${item.name} from recent workspaces`}
+                            className="mr-1 mt-1.5 inline-flex min-h-[24px] min-w-[24px] shrink-0 items-center justify-center rounded text-slate-500 opacity-70 transition hover:bg-rose-500/15 hover:text-rose-300 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-40"
+                          >
+                            {isRemoving ? (
+                              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                          </button>
+                        </div>
                       </li>
                     );
                   })}

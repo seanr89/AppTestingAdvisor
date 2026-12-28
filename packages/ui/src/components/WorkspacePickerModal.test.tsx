@@ -11,6 +11,7 @@ function createMockTransport(overrides: Partial<TransportClient> = {}): Transpor
   return {
     getHealth: vi.fn().mockResolvedValue({ ok: true, version: "0.1.0" }),
     listRecentWorkspaces: vi.fn().mockResolvedValue([]),
+    removeRecentWorkspace: vi.fn().mockResolvedValue([]),
     listDirectories: vi.fn().mockResolvedValue({
       currentPath: "/Users/dev/repos",
       parentPath: "/Users/dev",
@@ -145,5 +146,78 @@ describe("WorkspacePickerModal footer overflow protection", () => {
 
     const directoryColumn = sidebar?.nextElementSibling;
     expect(directoryColumn).toHaveClass("min-w-0");
+  });
+});
+
+describe("WorkspacePickerModal recent workspace removal", () => {
+  it("removes a recent workspace immediately without opening it and displays empty state once cleared", async () => {
+    const recentItem = {
+      path: "/Users/dev/repos/TempFixture",
+      name: "TempFixture",
+      lastOpenedAt: "2026-12-28T10:00:00.000Z",
+      ecosystems: ["node-ts" as const],
+    };
+    const removeRecentWorkspace = vi.fn().mockResolvedValue([]);
+    const onSelectWorkspace = vi.fn();
+    const transport = createMockTransport({
+      listRecentWorkspaces: vi.fn().mockResolvedValue([recentItem]),
+      removeRecentWorkspace,
+    });
+
+    render(
+      <WorkspacePickerModal
+        isOpen
+        activeWorkspacePath="/Users/dev/repos/Other"
+        transport={transport}
+        onClose={vi.fn()}
+        onSelectWorkspace={onSelectWorkspace}
+      />,
+    );
+
+    const removeButton = await screen.findByRole("button", {
+      name: "Remove TempFixture from recent workspaces",
+    });
+    fireEvent.click(removeButton);
+
+    await waitFor(() => {
+      expect(removeRecentWorkspace).toHaveBeenCalledWith("/Users/dev/repos/TempFixture");
+      expect(screen.getByText("No recent workspaces yet.")).toBeInTheDocument();
+    });
+    expect(onSelectWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("shows an error alert and preserves the list when removeRecentWorkspace fails", async () => {
+    const recentItem = {
+      path: "/Users/dev/repos/KeepMe",
+      name: "KeepMe",
+      lastOpenedAt: "2026-12-28T10:00:00.000Z",
+      ecosystems: ["dotnet" as const],
+    };
+    const removeRecentWorkspace = vi
+      .fn()
+      .mockRejectedValue(new Error("Forbidden: missing or invalid session token."));
+    const transport = createMockTransport({
+      listRecentWorkspaces: vi.fn().mockResolvedValue([recentItem]),
+      removeRecentWorkspace,
+    });
+
+    render(
+      <WorkspacePickerModal
+        isOpen
+        activeWorkspacePath="/Users/dev/repos/Other"
+        transport={transport}
+        onClose={vi.fn()}
+        onSelectWorkspace={vi.fn()}
+      />,
+    );
+
+    const removeButton = await screen.findByRole("button", {
+      name: "Remove KeepMe from recent workspaces",
+    });
+    fireEvent.click(removeButton);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/missing or invalid session token/i);
+    expect(screen.getByText("KeepMe")).toBeInTheDocument();
   });
 });

@@ -94,6 +94,7 @@ function makeTransport(overrides: Partial<TransportClient> = {}): TransportClien
   return {
     getHealth: vi.fn().mockResolvedValue({ ok: true, version: "0.1.0" }),
     listRecentWorkspaces: vi.fn().mockResolvedValue([]),
+    removeRecentWorkspace: vi.fn().mockResolvedValue([]),
     listDirectories: vi
       .fn()
       .mockResolvedValue({ currentPath: "/repo", parentPath: "/", entries: [] }),
