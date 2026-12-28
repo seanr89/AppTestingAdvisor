@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import type { FileDetailResponse } from "@ata/shared";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { EDITOR_SCHEME_STORAGE_KEY } from "../lib/editor";
 import { SourceInspector } from "./SourceInspector";
 
 afterEach(() => {
   cleanup();
+  window.localStorage.clear();
 });
 
 const SAMPLE_DETAIL: FileDetailResponse = {
@@ -262,5 +264,135 @@ describe("SourceInspector component", () => {
     // Per-symbol copy prompt action passes symbolId
     fireEvent.click(screen.getByRole("button", { name: "Copy agent prompt for checkAge" }));
     expect(onCopyAgentPrompt).toHaveBeenCalledWith("sym-checkAge");
+  });
+
+  it("includes surviving mutants on 100%-covered lines in j/k navigation and Coverage Gaps list", () => {
+    const coveredMutantDetail: FileDetailResponse = {
+      ...SAMPLE_DETAIL,
+      file: {
+        ...SAMPLE_DETAIL.file,
+        coveredLines: [1, 2, 3, 4, 5],
+        uncoveredLines: [],
+        lineHits: { "1": 4, "2": 4, "3": 4, "4": 4, "5": 4 },
+        totalLines: 5,
+        lineCoveragePct: 100,
+        totalBranches: 0,
+        coveredBranches: 0,
+        branchCoveragePct: 100,
+        branches: [],
+        survivingMutants: [
+          {
+            id: "mut-covered",
+            mutatorName: "EqualityOperator",
+            status: "Survived",
+            original: "age >= 18",
+            replacement: "age > 18",
+            startLine: 2,
+            endLine: 2,
+            symbolId: "sym-checkAge",
+            symbolName: "checkAge",
+          },
+        ],
+      },
+    };
+
+    const { container } = render(
+      <SourceInspector
+        detail={coveredMutantDetail}
+        isLoading={false}
+        error={null}
+        onBack={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("1 gap")).toBeTruthy();
+    const gapButton = container.querySelector('[data-gap-kind="surviving-mutant"]');
+    expect(gapButton).toBeTruthy();
+    expect(gapButton?.textContent).toContain("Surviving mutant: age >= 18 -> age > 18");
+
+    fireEvent.keyDown(window, { key: "j" });
+    expect(screen.getByText("Gap 1/1")).toBeTruthy();
+    expect(
+      container.querySelector('[data-line-number="2"]')?.getAttribute("data-highlighted"),
+    ).toBe("true");
+
+    fireEvent.keyDown(window, { key: "k" });
+    expect(screen.getByText("Gap 1/1")).toBeTruthy();
+  });
+
+  it("copies path:line when clicking a line number and updates inline confirmation and onNotify", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const onNotify = vi.fn();
+
+    render(
+      <SourceInspector
+        detail={SAMPLE_DETAIL}
+        workspacePath="/Users/dev/my repo"
+        isLoading={false}
+        error={null}
+        onBack={vi.fn()}
+        onNotify={onNotify}
+      />,
+    );
+
+    const lineBtn = screen.getByRole("button", { name: "Copy ts-app/src/checkAge.ts:2" });
+    fireEvent.click(lineBtn);
+
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("ts-app/src/checkAge.ts:2");
+      expect(lineBtn.getAttribute("data-copied")).toBe("true");
+      expect(screen.getByTestId("source-copy-status").textContent).toContain(
+        "Copied ts-app/src/checkAge.ts:2",
+      );
+      expect(onNotify).toHaveBeenCalledWith("success", "Copied ts-app/src/checkAge.ts:2");
+    });
+  });
+
+  it("builds encoded Open in Editor URI, tracks active line, and persists editor scheme selection", () => {
+    render(
+      <SourceInspector
+        detail={SAMPLE_DETAIL}
+        workspacePath="/Users/dev/my repo"
+        isLoading={false}
+        error={null}
+        onBack={vi.fn()}
+      />,
+    );
+
+    const control = screen.getByTestId("open-in-editor-control");
+    const link = control.querySelector("a");
+    expect(link?.getAttribute("href")).toBe(
+      "vscode://file/Users/dev/my%20repo/ts-app/src/checkAge.ts:1",
+    );
+
+    // Jumping to gap 1 (line 2) updates editor link target line
+    fireEvent.keyDown(window, { key: "j" });
+    expect(link?.getAttribute("href")).toBe(
+      "vscode://file/Users/dev/my%20repo/ts-app/src/checkAge.ts:2",
+    );
+
+    // Switching editor scheme updates URI prefix and persists to localStorage
+    const schemeSelect = screen.getByLabelText("Editor scheme") as HTMLSelectElement;
+    fireEvent.change(schemeSelect, { target: { value: "cursor" } });
+    expect(link?.getAttribute("href")).toBe(
+      "cursor://file/Users/dev/my%20repo/ts-app/src/checkAge.ts:2",
+    );
+    expect(window.localStorage.getItem(EDITOR_SCHEME_STORAGE_KEY)).toBe("cursor");
+
+    fireEvent.change(schemeSelect, { target: { value: "vscodium" } });
+    expect(link?.getAttribute("href")).toBe(
+      "vscodium://file/Users/dev/my%20repo/ts-app/src/checkAge.ts:2",
+    );
+    expect(window.localStorage.getItem(EDITOR_SCHEME_STORAGE_KEY)).toBe("vscodium");
+
+    // Clicking an advisory (startLine 4) updates editor link target line
+    fireEvent.click(screen.getByRole("button", { name: /Jump to L4–5: Partial branch/i }));
+    expect(link?.getAttribute("href")).toBe(
+      "vscodium://file/Users/dev/my%20repo/ts-app/src/checkAge.ts:4",
+    );
   });
 });
