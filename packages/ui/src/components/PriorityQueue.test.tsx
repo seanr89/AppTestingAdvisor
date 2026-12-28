@@ -255,4 +255,33 @@ describe("PriorityQueue component", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByTestId("risk-breakdown-popover")).toBeNull();
   });
+
+  it("renders Flutter/Dart filter pill and badge accurately", () => {
+    const baseClean = SAMPLE_FILES[2];
+    const baseNode = SAMPLE_FILES[0];
+    if (!baseClean || !baseNode) {
+      throw new Error("Expected sample fixture records");
+    }
+    const dartFile: FileAnalysisRecord = {
+      ...baseClean,
+      path: "mobile_app/lib/billing_service.dart",
+      ecosystem: "flutter-dart",
+    };
+
+    render(
+      <PriorityQueue
+        files={[dartFile, baseNode]}
+        ecosystems={["flutter-dart", "node-ts"]}
+        selectedFilePath={null}
+        onSelectFile={vi.fn()}
+      />,
+    );
+
+    const dartPill = screen.getByRole("button", { name: /Flutter\/Dart/i });
+    fireEvent.click(dartPill);
+    const bodyRows = screen.getAllByRole("row").slice(1);
+    expect(bodyRows).toHaveLength(1);
+    expect(within(bodyRows[0] as HTMLElement).getByText("billing_service.dart")).toBeTruthy();
+    expect(within(bodyRows[0] as HTMLElement).getByText("Flutter/Dart")).toBeTruthy();
+  });
 });

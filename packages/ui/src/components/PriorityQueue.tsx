@@ -18,7 +18,12 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
-import { formatPercent, getUncoveredBranchCount, splitPathDirAndName } from "../lib/coverage";
+import {
+  formatEcosystemLabel,
+  formatPercent,
+  getUncoveredBranchCount,
+  splitPathDirAndName,
+} from "../lib/coverage";
 import {
   getAdvisoryCategoryMeta,
   getFileMaxComplexity,
@@ -319,7 +324,7 @@ export function PriorityQueue({
     { value: "all", label: "All", count: files.length },
     ...ecosystems.map((eco) => ({
       value: eco as EcosystemFilter,
-      label: eco === "node-ts" ? "Node/TS" : ".NET",
+      label: formatEcosystemLabel(eco),
       count: files.filter((file) => file.ecosystem === eco).length,
     })),
   ];

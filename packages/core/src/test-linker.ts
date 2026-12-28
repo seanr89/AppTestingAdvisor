@@ -15,6 +15,8 @@ const JS_TS_DIR_TEST_RE = /(?:^|\/)(?:__tests__|tests|test|specs?|e2e)\//i;
 const CS_TEST_FILE_RE = /(?:Tests|Test|Specs|Spec)\.cs$/;
 const CS_DIR_TEST_RE =
   /(?:^|\/)(?:tests|test|specs?|e2e|[^/]+\.(?:(?:Unit|Integration|Functional|Component|Contract|Acceptance|EndToEnd|E2E|System|Smoke)?Tests?|Specs?))\//i;
+const DART_TEST_FILE_RE = /_test\.dart$/i;
+const DART_DIR_TEST_RE = /(?:^|\/)(?:test|integration_test)\//i;
 
 const TEST_FOLDER_PREFIX_RE = /^(?:tests|test|specs?|__tests__|e2e)\//i;
 const TEST_CATEGORY_SEGMENT_RE =
@@ -87,7 +89,7 @@ const GENERIC_SYMBOLS = new Set([
   "clear",
 ]);
 
-type SourceLanguage = "js-ts" | "csharp" | "other";
+type SourceLanguage = "js-ts" | "csharp" | "dart" | "other";
 
 interface ParsedJsTsImports {
   specifiers: string[];
@@ -113,6 +115,9 @@ function detectLanguage(posixPath: string): SourceLanguage {
   }
   if (/\.cs$/i.test(posixPath)) {
     return "csharp";
+  }
+  if (/\.dart$/i.test(posixPath)) {
+    return "dart";
   }
   return "other";
 }
@@ -894,13 +899,91 @@ function buildJsTsSuffixIndex(sourceFiles: readonly string[]): Map<string, strin
  * - `*Tests.cs`, `*Test.cs`, `*Specs.cs`, `*Spec.cs` (case-sensitive)
  * - C# files under `tests/`, `test/`, `spec/`, `specs/`, `e2e/`, `*.Tests/`, `*.UnitTests/`, etc.
  */
+function buildDartPackageMap(
+  workspaceRoot: string,
+  dartFiles: readonly string[],
+): Map<string, string> {
+  const map = new Map<string, string>();
+  const candidateRoots = new Set<string>([""]);
+  for (const file of dartFiles) {
+    const segments = file.split("/");
+    const markerIdx = segments.findIndex(
+      (seg) => seg === "lib" || seg === "test" || seg === "integration_test",
+    );
+    if (markerIdx > 0) {
+      candidateRoots.add(segments.slice(0, markerIdx).join("/"));
+    } else if (markerIdx === 0) {
+      candidateRoots.add("");
+    }
+  }
+
+  for (const relRoot of candidateRoots) {
+    const pubspecRel = relRoot.length > 0 ? `${relRoot}/pubspec.yaml` : "pubspec.yaml";
+    const content = readTextSafe(workspaceRoot, pubspecRel);
+    if (content === null) {
+      continue;
+    }
+    const nameMatch = /^name\s*:\s*["']?([A-Za-z0-9_.-]+)["']?/m.exec(content);
+    const pkgName = nameMatch?.[1]?.trim();
+    if (pkgName) {
+      map.set(pkgName, relRoot);
+    }
+  }
+  return map;
+}
+
+function getDartProjectRoot(posixPath: string): string {
+  const segments = posixPath.split("/");
+  const idx = segments.findIndex(
+    (seg) => seg === "lib" || seg === "test" || seg === "integration_test",
+  );
+  if (idx > 0) {
+    return segments.slice(0, idx).join("/");
+  }
+  return "";
+}
+
+function isDartMirrorMatch(sourcePath: string, testPath: string): boolean {
+  const sourceRoot = getDartProjectRoot(sourcePath);
+  const testRoot = getDartProjectRoot(testPath);
+  if (sourceRoot !== testRoot) {
+    return false;
+  }
+  const sourceAfter = sourceRoot.length > 0 ? sourcePath.slice(sourceRoot.length + 1) : sourcePath;
+  const testAfter = testRoot.length > 0 ? testPath.slice(testRoot.length + 1) : testPath;
+  if (!sourceAfter.startsWith("lib/") || !sourceAfter.endsWith(".dart")) {
+    return false;
+  }
+  const libSubpath = sourceAfter.slice("lib/".length, -".dart".length);
+  const expectedTest = `test/${libSubpath}_test.dart`;
+  const expectedIntegrationTest = `integration_test/${libSubpath}_test.dart`;
+  return testAfter === expectedTest || testAfter === expectedIntegrationTest;
+}
+
+function parseDartImports(content: string): string[] {
+  const stripped = stripCommentsAndStrings(content, true);
+  const specifiers: string[] = [];
+  const importRe = /\bimport\s+["']([^"']+\.dart)["']/g;
+  for (const match of stripped.matchAll(importRe)) {
+    const spec = match[1];
+    if (spec) {
+      specifiers.push(spec);
+    }
+  }
+  return specifiers;
+}
+
 export function isTestFile(relativePath: string): boolean {
   const normalized = normalizePosix(relativePath);
   if (normalized.length === 0) {
     return false;
   }
 
-  if (JS_TS_TEST_FILE_RE.test(normalized) || CS_TEST_FILE_RE.test(normalized)) {
+  if (
+    JS_TS_TEST_FILE_RE.test(normalized) ||
+    CS_TEST_FILE_RE.test(normalized) ||
+    DART_TEST_FILE_RE.test(normalized)
+  ) {
     return true;
   }
 
@@ -909,6 +992,10 @@ export function isTestFile(relativePath: string): boolean {
   }
 
   if (/\.cs$/i.test(normalized) && CS_DIR_TEST_RE.test(normalized)) {
+    return true;
+  }
+
+  if (/\.dart$/i.test(normalized) && DART_DIR_TEST_RE.test(normalized)) {
     return true;
   }
 
@@ -956,8 +1043,10 @@ export function linkTestFiles(
   // Partition sources & tests by language.
   const jsTsSources = normalizedSources.filter((f) => detectLanguage(f) === "js-ts");
   const csSources = normalizedSources.filter((f) => detectLanguage(f) === "csharp");
+  const dartSources = normalizedSources.filter((f) => detectLanguage(f) === "dart");
   const jsTsTests = normalizedTests.filter((f) => detectLanguage(f) === "js-ts");
   const csTests = normalizedTests.filter((f) => detectLanguage(f) === "csharp");
+  const dartTests = normalizedTests.filter((f) => detectLanguage(f) === "dart");
 
   const checkCsprojCompat =
     csSources.length > 0 && csTests.length > 0
@@ -1135,6 +1224,51 @@ export function linkTestFiles(
           if (identifiers.has(declaredType)) {
             addLink(source, test);
             break;
+          }
+        }
+      }
+    }
+  }
+
+  // 4. Dart/Flutter mirrored paths (`lib/foo.dart` <-> `test/foo_test.dart`) & `import` scanning.
+  if (dartSources.length > 0 && dartTests.length > 0) {
+    for (const source of dartSources) {
+      for (const test of dartTests) {
+        if (isDartMirrorMatch(source, test)) {
+          addLink(source, test);
+        }
+      }
+    }
+
+    const dartPkgMap = buildDartPackageMap(workspaceRoot, [...dartSources, ...dartTests]);
+    for (const test of dartTests) {
+      const content = readTextSafe(workspaceRoot, test);
+      if (content === null) {
+        continue;
+      }
+      const testDir = path.posix.dirname(test);
+      for (const specifier of parseDartImports(content)) {
+        if (specifier.startsWith("package:")) {
+          const rest = specifier.slice("package:".length);
+          const slashIdx = rest.indexOf("/");
+          if (slashIdx <= 0) {
+            continue;
+          }
+          const pkgName = rest.slice(0, slashIdx);
+          const subPath = rest.slice(slashIdx + 1);
+          const pkgRoot = dartPkgMap.get(pkgName);
+          if (pkgRoot !== undefined) {
+            const candidate = pkgRoot.length > 0 ? `${pkgRoot}/lib/${subPath}` : `lib/${subPath}`;
+            if (sourceSet.has(candidate)) {
+              addLink(candidate, test);
+            }
+          }
+          continue;
+        }
+        if (specifier.startsWith(".")) {
+          const resolved = normalizePosix(path.posix.join(testDir, specifier));
+          if (sourceSet.has(resolved)) {
+            addLink(resolved, test);
           }
         }
       }

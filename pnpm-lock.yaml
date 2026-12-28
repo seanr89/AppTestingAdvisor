@@ -21,6 +21,15 @@ importers:
         specifier: ^3.2.7
         version: 3.2.7(@types/node@24.19.5)(jiti@2.7.0)(jsdom@26.1.0)(lightningcss@1.33.0)
 
+  packages/adapter-dart:
+    dependencies:
+      '@ata/core':
+        specifier: workspace:*
+        version: link:../core
+      '@ata/shared':
+        specifier: workspace:*
+        version: link:../shared
+
   packages/adapter-dotnet:
     dependencies:
       '@ata/core':
@@ -59,6 +68,9 @@ importers:
 
   packages/server:
     dependencies:
+      '@ata/adapter-dart':
+        specifier: workspace:*
+        version: link:../adapter-dart
       '@ata/adapter-dotnet':
         specifier: workspace:*
         version: link:../adapter-dotnet

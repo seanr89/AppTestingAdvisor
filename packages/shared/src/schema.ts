@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const EcosystemSchema = z.enum(["node-ts", "dotnet"]);
+export const EcosystemSchema = z.enum(["node-ts", "dotnet", "flutter-dart"]);
 export type Ecosystem = z.infer<typeof EcosystemSchema>;
 
 export const AdvisoryCategorySchema = z.enum([
@@ -25,6 +25,8 @@ export const TestingSetupGapCategorySchema = z.enum([
   "missing-coverage-config",
   "missing-dotnet-test-project",
   "missing-dotnet-coverage-collector",
+  "missing-dart-test-dependency",
+  "missing-dart-analysis-options",
   "missing-ci-test-step",
 ]);
 export type TestingSetupGapCategory = z.infer<typeof TestingSetupGapCategorySchema>;

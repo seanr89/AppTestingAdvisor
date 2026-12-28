@@ -17,6 +17,12 @@ const SKIPPED_DIRS = new Set([
   ".git",
   "TestResults",
   "coverage",
+  ".dart_tool",
+  ".fvm",
+  "ephemeral",
+  "Pods",
+  ".symlinks",
+  ".pub-cache",
 ]);
 
 const SKIPPED_COVERAGE_SUBDIRS = new Set(["lcov-report", "html", "node_modules", ".git"]);
@@ -33,6 +39,7 @@ const NODE_TS_SOURCE_EXTENSIONS = new Set([
 ]);
 
 const DOTNET_SOURCE_EXTENSIONS = new Set([".cs"]);
+const DART_SOURCE_EXTENSIONS = new Set([".dart"]);
 
 const MAX_HEURISTIC_READ_BYTES = 1024 * 1024;
 const MAX_REPORT_SNIFF_BYTES = 64 * 1024;
@@ -43,10 +50,12 @@ export interface DetectedProject {
   /** Project name from `package.json` or manifest/directory basename. */
   name: string;
   ecosystem: Ecosystem;
-  /** Manifest files found in this directory (e.g., `["package.json", "tsconfig.json"]`, `["DotNetApi.sln"]`). */
+  /** Manifest files found in this directory (e.g., `["package.json", "tsconfig.json"]`, `["DotNetApi.sln"]`, `["pubspec.yaml"]`). */
   manifests: string[];
   /** True when the directory is classified as a test-only project (dedicated test folder or test-only .NET project). */
   isTestProject?: boolean;
+  /** True when a `flutter-dart` project depends on the Flutter SDK. */
+  isFlutter?: boolean;
 }
 
 export interface DiscoveredReport {
@@ -117,6 +126,23 @@ function safeReadPackageName(packageJsonPath: string, fallback: string): string 
     // Fall back to directory basename.
   }
   return fallback;
+}
+
+function parsePubspecMetadata(
+  pubspecPath: string,
+  fallbackName: string,
+): { name: string; isFlutter: boolean } {
+  const content = safeReadTextPrefix(pubspecPath, MAX_HEURISTIC_READ_BYTES);
+  if (!content) {
+    return { name: fallbackName, isFlutter: false };
+  }
+  const nameMatch = /^name\s*:\s*["']?([A-Za-z0-9_.-]+)["']?/m.exec(content);
+  const name = nameMatch?.[1]?.trim() || fallbackName;
+  const isFlutter =
+    /^\s*sdk\s*:\s*["']?flutter["']?\s*$/m.test(content) ||
+    /^flutter\s*:/m.test(content) ||
+    /^\s*flutter_test\s*:/m.test(content);
+  return { name, isFlutter };
 }
 
 function isIstanbulJson(parsed: unknown): boolean {
@@ -245,8 +271,11 @@ export function detectReportEcosystem(
   }
   if (format === "lcov") {
     if (content !== undefined) {
-      const sfLines = [...content.matchAll(/^SF:(.+)$/gm)].map((m) => m[1] ?? "");
-      if (sfLines.length > 0 && sfLines.every((sf) => sf.trim().endsWith(".cs"))) {
+      const sfLines = [...content.matchAll(/^SF:(.+)$/gm)].map((m) => (m[1] ?? "").trim());
+      if (sfLines.length > 0 && sfLines.some((sf) => sf.endsWith(".dart"))) {
+        return "flutter-dart";
+      }
+      if (sfLines.length > 0 && sfLines.every((sf) => sf.endsWith(".cs"))) {
         return "dotnet";
       }
     }
@@ -475,6 +504,7 @@ export function detectWorkspace(
     const sortedEntries = [...entries].sort((a, b) => a.name.localeCompare(b.name));
     const nodeManifests: string[] = [];
     const dotnetManifests: string[] = [];
+    const dartManifests: string[] = [];
 
     for (const entry of sortedEntries) {
       const fullPath = path.join(dir, entry.name);
@@ -503,6 +533,8 @@ export function detectWorkspace(
         nodeManifests.push(name);
       } else if (name.endsWith(".sln") || name.endsWith(".csproj")) {
         dotnetManifests.push(name);
+      } else if (name === "pubspec.yaml") {
+        dartManifests.push(name);
       }
 
       const ext = path.extname(name).toLowerCase();
@@ -511,6 +543,8 @@ export function detectWorkspace(
         sourceEcosystem = "node-ts";
       } else if (DOTNET_SOURCE_EXTENSIONS.has(ext)) {
         sourceEcosystem = "dotnet";
+      } else if (DART_SOURCE_EXTENSIONS.has(ext)) {
+        sourceEcosystem = "flutter-dart";
       }
 
       if (sourceEcosystem !== null) {
@@ -574,6 +608,20 @@ export function detectWorkspace(
         ...(isTestProject ? { isTestProject: true } : {}),
       });
       ecosystemSet.add("dotnet");
+    }
+
+    if (dartManifests.length > 0) {
+      const meta = parsePubspecMetadata(path.join(dir, "pubspec.yaml"), dirFallbackName);
+      const isTestProject = relDir !== "." && hasTestDirectorySegment(relDir);
+      projects.push({
+        path: relDir,
+        name: meta.name,
+        ecosystem: "flutter-dart",
+        manifests: dartManifests,
+        ...(isTestProject ? { isTestProject: true } : {}),
+        ...(meta.isFlutter ? { isFlutter: true } : {}),
+      });
+      ecosystemSet.add("flutter-dart");
     }
   };
 

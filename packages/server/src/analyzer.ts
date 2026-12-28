@@ -2,6 +2,16 @@ import { execFile } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import {
+  aggregateDartLcovReports,
+  analyzeDartFiles,
+  type DartSourceInput,
+  detectDartFlutterSdkOnPath,
+  type ParsedDartCoverageReport,
+  type ParsedDartFileCoverage,
+  parseDartLcov,
+  type ReconciledDartFile,
+} from "@ata/adapter-dart";
+import {
   type DotNetCoverageReport,
   parseAndAggregateDotNetReports,
   type RawDotNetReportInput,
@@ -75,6 +85,8 @@ export interface AnalyzeWorkspaceOptions {
   extraExcludePatterns?: readonly string[];
   /** Optional Roslyn C# AST bridge configuration (e.g., custom DLL path or injectable runner). */
   roslynOptions?: RoslynBridgeOptions;
+  /** Optional PATH override for Flutter/Dart SDK probing (used in deterministic tests). */
+  dartSdkPathEnv?: string;
 }
 
 function readGitBranchInfo(
@@ -359,9 +371,12 @@ export async function analyzeWorkspace(
   // Partition discovered reports by ecosystem.
   const nodeTsReports: DiscoveredReport[] = [];
   const dotNetReports: DiscoveredReport[] = [];
+  const dartReports: DiscoveredReport[] = [];
   for (const report of detection.reports) {
     if (report.ecosystem === "node-ts") {
       nodeTsReports.push(report);
+    } else if (report.ecosystem === "flutter-dart") {
+      dartReports.push(report);
     } else {
       dotNetReports.push(report);
     }
@@ -588,6 +603,132 @@ export async function analyzeWorkspace(
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         warnings.push(`Failed to parse .NET coverage reports: ${message}`);
+      }
+    }
+  }
+
+  // --- Flutter / Dart ingestion + zero-SDK AST reconciliation ---
+  const dartProjects = detection.projects.filter((p) => p.ecosystem === "flutter-dart");
+  if (dartProjects.length > 0) {
+    const requireFlutter = dartProjects.some((p) => p.isFlutter);
+    const sdkProbe = detectDartFlutterSdkOnPath(options.dartSdkPathEnv ?? process.env.PATH ?? "", {
+      requireFlutter,
+    });
+    if (sdkProbe.setupHint) {
+      warnings.push(sdkProbe.setupHint);
+    }
+  }
+
+  if (dartReports.length > 0) {
+    const parsedDartReports: ParsedDartCoverageReport[] = [];
+    for (const report of dartReports) {
+      if (report.format !== "lcov") {
+        continue;
+      }
+      try {
+        const content = readFileSync(report.path, "utf8");
+        const baseDir = inferReportBaseDir(report.relativePath);
+        const parsed = parseDartLcov(content, {
+          pathRebaser: baseDir ? pathRebaser.withBaseDir(baseDir) : pathRebaser,
+          reportPath: report.path,
+        });
+        parsedDartReports.push(parsed);
+        for (const parseWarning of parsed.warnings) {
+          warnings.push(`Dart LCOV warning (${report.relativePath}): ${parseWarning}`);
+        }
+        reportInfos.push({
+          format: "lcov",
+          ecosystem: "flutter-dart",
+          path: report.path,
+          generatedAt: new Date(report.mtimeMs).toISOString(),
+          isStale: false,
+          fileCount: parsed.files.filter(
+            (f) => sourceFileSet.has(f.path) && !excludedSet.has(f.path),
+          ).length,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        warnings.push(`Failed to parse Dart LCOV report ${report.relativePath}: ${message}`);
+      }
+    }
+
+    if (parsedDartReports.length > 0) {
+      const aggregatedDart = aggregateDartLcovReports(parsedDartReports);
+      if (!aggregatedDart.hasBranchRecords && aggregatedDart.files.length > 0) {
+        warnings.push(
+          "Flutter/Dart lcov.info contains line hits (DA:) without branch records (BRDA:). Degrading gracefully to line coverage and AST-informed error-path/guard checks.",
+        );
+      }
+
+      const dartCandidates: ParsedDartFileCoverage[] = [];
+      for (const file of aggregatedDart.files) {
+        if (
+          !sourceFileSet.has(file.path) ||
+          excludedSet.has(file.path) ||
+          seenFilePaths.has(file.path)
+        ) {
+          continue;
+        }
+        seenFilePaths.add(file.path);
+        dartCandidates.push(file);
+      }
+
+      const dartSourceInputs: DartSourceInput[] = [];
+      const dartCoverageByPath = new Map<string, ParsedDartFileCoverage>();
+      for (const file of dartCandidates) {
+        dartCoverageByPath.set(file.path, file);
+        try {
+          const sourceText = readFileSync(path.join(workspacePath, file.path), "utf8");
+          dartSourceInputs.push({ filePath: file.path, sourceText });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          warnings.push(
+            `Failed to read Dart source ${file.path} for AST analysis; using coverage-only record: ${message}`,
+          );
+        }
+      }
+
+      const reconciledDartByPath = new Map<string, ReconciledDartFile>();
+      if (dartSourceInputs.length > 0) {
+        try {
+          const reconciledList = analyzeDartFiles(dartSourceInputs, dartCoverageByPath);
+          for (const reconciled of reconciledList) {
+            reconciledDartByPath.set(reconciled.filePath, reconciled);
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          warnings.push(
+            `Dart AST analysis failed; falling back to coverage-only records: ${message}`,
+          );
+        }
+      }
+
+      for (const file of dartCandidates) {
+        const reconciled = reconciledDartByPath.get(file.path);
+        const input: AdvisoryEngineInput = {
+          relativePath: file.path,
+          ecosystem: "flutter-dart",
+          ...(file.wasRebased ? { sourceRebasedFrom: file.rawPath } : {}),
+          gitChurn90d: churnMap.get(file.path) ?? 0,
+          changedLinesInDiff: diffLinesMap.get(file.path) ?? [],
+          isCoverageStale: false,
+          ...(file.reportPath ? { coverageReportPath: file.reportPath } : {}),
+          executedLines: file.coveredLines,
+          uncoveredLines: file.uncoveredLines,
+          lineHits: toStringKeyedLineHits(file.lineHits),
+          totalLines: file.totalLines,
+          lineCoveragePct: file.lineCoveragePct,
+          totalBranches: file.totalBranches,
+          coveredBranches: file.coveredBranches,
+          branchCoveragePct: file.branchCoveragePct,
+          branches: reconciled ? reconciled.branches : [],
+          ...(reconciled ? { partialBranches: reconciled.partialBranches } : {}),
+          ...(reconciled ? { uncoveredErrorPaths: reconciled.uncoveredErrorPaths } : {}),
+          symbols: reconciled ? reconciled.symbols : [],
+          linkedTestFiles: linkedTestsMap.get(file.path) ?? [],
+          excluded: false,
+        };
+        advisoryInputs.push(input);
       }
     }
   }

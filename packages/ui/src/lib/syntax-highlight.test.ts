@@ -51,4 +51,26 @@ describe("tokenizeSource", () => {
       ]),
     );
   });
+
+  it("tokenizes Dart keywords, built-in types, annotations, strings, and comments", () => {
+    const src = [
+      "/// Computes total",
+      "@override",
+      "Future<String> build(int count) async => 'total: $count';",
+    ].join("\n");
+
+    const lines = tokenizeSource(src, "dart");
+    expect(lines[0]).toMatchObject([{ kind: "comment", text: "/// Computes total" }]);
+    expect(lines[1]).toMatchObject([{ kind: "attribute", text: "@override" }]);
+    expect(lines[2]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "type", text: "Future" }),
+        expect.objectContaining({ kind: "type", text: "String" }),
+        expect.objectContaining({ kind: "function", text: "build" }),
+        expect.objectContaining({ kind: "type", text: "int" }),
+        expect.objectContaining({ kind: "keyword", text: "async" }),
+        expect.objectContaining({ kind: "string", text: "'total: $count'" }),
+      ]),
+    );
+  });
 });

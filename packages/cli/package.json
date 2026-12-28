@@ -20,7 +20,7 @@
   ],
   "scripts": {
     "build": "tsc -b",
-    "typecheck": "tsc -b ../shared ../core ../adapter-node-ts ../adapter-dotnet ../server && tsc -p tsconfig.test.json --noEmit",
+    "typecheck": "tsc -b ../shared ../core ../adapter-node-ts ../adapter-dotnet ../adapter-dart ../server && tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run --root ../.. packages/cli/src"
   },
   "dependencies": {
