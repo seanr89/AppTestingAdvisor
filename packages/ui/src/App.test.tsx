@@ -9,6 +9,7 @@ import type {
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
+import { TransportError } from "./transport/http-client";
 
 afterEach(() => {
   cleanup();
@@ -102,6 +103,7 @@ function makeTransport(overrides: Partial<TransportClient> = {}): TransportClien
     selectWorkspace: vi.fn().mockResolvedValue(makeAnalysis([DIFF_FILE, OTHER_FILE], 1)),
     getAnalysis: vi.fn().mockResolvedValue(makeAnalysis([DIFF_FILE, OTHER_FILE], 1)),
     getFileDetail: vi.fn(),
+    listRunnerCommands: vi.fn().mockResolvedValue([]),
     startCoverageRun: vi.fn(),
     startMutationAudit: vi.fn(),
     cancelRun: vi.fn(),
@@ -427,6 +429,140 @@ describe("App Run Coverage Now & Live SSE Runner Drawer (T16)", () => {
     await waitFor(() => {
       expect(screen.getByTestId("runner-status-badge").textContent).toContain("cancelled");
       expect(screen.queryByRole("button", { name: "Cancel Run" })).toBeNull();
+    });
+  });
+
+  it("lets users pick a specific polyglot runner, replays it via Re-run, and surfaces 400 custom command errors inline", async () => {
+    let emitEvent: ((event: RunLogEvent) => void) | null = null;
+    const listRunnerCommands = vi.fn().mockResolvedValue([
+      {
+        label: "Vitest coverage (ts-app)",
+        ecosystem: "node-ts" as const,
+        projectPath: "ts-app",
+        displayCommand: "npx vitest run --coverage",
+      },
+      {
+        label: "dotnet test coverage (dotnet-api)",
+        ecosystem: "dotnet" as const,
+        projectPath: "dotnet-api",
+        displayCommand: 'dotnet test DotNetApi.sln "--collect:XPlat Code Coverage"',
+      },
+    ]);
+
+    const startCoverageRun = vi
+      .fn<TransportClient["startCoverageRun"]>()
+      .mockResolvedValueOnce({
+        runId: "run-dotnet-1",
+        command: 'dotnet test DotNetApi.sln "--collect:XPlat Code Coverage"',
+        status: "running",
+        startedAt: "2026-12-28T10:00:00.000Z",
+      })
+      .mockResolvedValueOnce({
+        runId: "run-dotnet-2",
+        command: 'dotnet test DotNetApi.sln "--collect:XPlat Code Coverage"',
+        status: "running",
+        startedAt: "2026-12-28T10:01:00.000Z",
+      })
+      .mockRejectedValueOnce(
+        new TransportError(
+          'Command override contains forbidden shell metacharacter ";".',
+          400,
+          "/api/runs",
+        ),
+      );
+
+    render(
+      <App
+        transport={makeTransport({
+          listRunnerCommands,
+          startCoverageRun,
+          subscribeRunLogs: vi.fn().mockImplementation((_runId, onEvent) => {
+            emitEvent = onEvent;
+            return () => {};
+          }),
+        })}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(listRunnerCommands).toHaveBeenCalledWith("/repo");
+    });
+
+    // Open split-button menu and choose the dotnet-api runner
+    fireEvent.click(
+      screen.getByRole("button", { name: "Select coverage runner or custom command" }),
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: /dotnet test coverage \(dotnet-api\)/i }));
+
+    await waitFor(() => {
+      expect(startCoverageRun).toHaveBeenCalledWith({
+        workspacePath: "/repo",
+        mode: "coverage",
+        ecosystem: "dotnet",
+        projectPath: "dotnet-api",
+      });
+    });
+
+    // Fail the run so Re-run becomes available
+    act(() => {
+      emitEvent?.({
+        runId: "run-dotnet-1",
+        type: "complete",
+        timestamp: "2026-12-28T10:00:05.000Z",
+        status: "failed",
+        exitCode: 1,
+        message: "Test run failed.",
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Re-run" })).toBeTruthy();
+    });
+
+    // Re-run replays the exact dotnet-api request
+    fireEvent.click(screen.getByRole("button", { name: "Re-run" }));
+
+    await waitFor(() => {
+      expect(startCoverageRun).toHaveBeenNthCalledWith(2, {
+        workspacePath: "/repo",
+        mode: "coverage",
+        ecosystem: "dotnet",
+        projectPath: "dotnet-api",
+      });
+    });
+
+    // Finish the second run so the dropdown is enabled again
+    act(() => {
+      emitEvent?.({
+        runId: "run-dotnet-2",
+        type: "complete",
+        timestamp: "2026-12-28T10:01:05.000Z",
+        status: "completed",
+        exitCode: 0,
+      });
+    });
+
+    await waitFor(() => {
+      const trigger = screen.getByRole("button", {
+        name: "Select coverage runner or custom command",
+      }) as HTMLButtonElement;
+      expect(trigger.disabled).toBe(false);
+    });
+
+    // Enter an unsafe custom command and verify the 400 error renders inline
+    fireEvent.click(
+      screen.getByRole("button", { name: "Select coverage runner or custom command" }),
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: /Custom command/i }));
+    fireEvent.change(screen.getByLabelText("Custom coverage command"), {
+      target: { value: "vitest; echo pwned" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Run Command" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("custom-command-error").textContent).toContain(
+        'forbidden shell metacharacter ";"',
+      );
     });
   });
 });

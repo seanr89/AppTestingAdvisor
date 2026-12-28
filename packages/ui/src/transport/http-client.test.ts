@@ -308,4 +308,55 @@ describe("HttpTransportClient", () => {
     expect(init?.method).toBe("DELETE");
     expect((init?.headers as Record<string, string>)?.[SESSION_TOKEN_HEADER]).toBe("del-tok");
   });
+
+  it("fetches detected runner commands via GET /api/runs/commands and forwards projectPath/command on startCoverageRun", async () => {
+    const commands = [
+      {
+        label: "Vitest coverage (ts-app)",
+        ecosystem: "node-ts" as const,
+        projectPath: "ts-app",
+        displayCommand: "npx vitest run --coverage",
+      },
+      {
+        label: "dotnet test coverage (dotnet-api)",
+        ecosystem: "dotnet" as const,
+        projectPath: "dotnet-api",
+        displayCommand: 'dotnet test DotNetApi.sln "--collect:XPlat Code Coverage"',
+      },
+    ];
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ commands }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          runId: "run-99",
+          command: "npx vitest run --coverage",
+          status: "running",
+          startedAt: "2026-12-28T10:00:00.000Z",
+        }),
+      );
+
+    const client = new HttpTransportClient({ token: "run-tok", fetchFn });
+    const listed = await client.listRunnerCommands("/repo");
+    expect(listed).toEqual(commands);
+    expect(fetchFn.mock.calls[0]?.[0]).toBe("/api/runs/commands");
+    expect(fetchFn.mock.calls[0]?.[1]?.method).toBe("GET");
+
+    await client.startCoverageRun({
+      workspacePath: "/repo",
+      ecosystem: "node-ts",
+      projectPath: "ts-app",
+      command: "npx vitest run --coverage",
+    });
+    expect(fetchFn.mock.calls[1]?.[0]).toBe("/api/runs");
+    expect(fetchFn.mock.calls[1]?.[1]?.body).toBe(
+      JSON.stringify({
+        workspacePath: "/repo",
+        ecosystem: "node-ts",
+        projectPath: "ts-app",
+        command: "npx vitest run --coverage",
+        mode: "coverage",
+      }),
+    );
+  });
 });

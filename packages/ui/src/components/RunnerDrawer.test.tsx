@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type RunnerDisplayStatus, RunnerDrawer, type RunnerLogLine } from "./RunnerDrawer";
 
@@ -127,5 +127,110 @@ describe("RunnerDrawer component", () => {
       expect(screen.getByRole("button", { name: "Expand runner drawer" })).toBeTruthy();
       unmount();
     }
+  });
+
+  it("copies all log lines to clipboard with Copied feedback and disables Copy Logs when empty", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const { rerender } = render(
+      <RunnerDrawer
+        isOpen
+        isMinimized={false}
+        runId="run-empty"
+        command="pnpm test"
+        status="running"
+        startedAt="2026-12-26T10:00:00.000Z"
+        finishedAt={null}
+        exitCode={null}
+        logs={[]}
+        errorMessage={null}
+        isCancelling={false}
+        onCancel={vi.fn()}
+        onToggleMinimize={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const emptyCopyBtn = screen.getByRole("button", { name: "Copy Logs" }) as HTMLButtonElement;
+    expect(emptyCopyBtn.disabled).toBe(true);
+
+    rerender(
+      <RunnerDrawer
+        isOpen
+        isMinimized={false}
+        runId="run-with-logs"
+        command="pnpm test"
+        status="completed"
+        startedAt="2026-12-26T10:00:00.000Z"
+        finishedAt="2026-12-26T10:00:05.000Z"
+        exitCode={0}
+        logs={SAMPLE_LOGS}
+        errorMessage={null}
+        isCancelling={false}
+        onCancel={vi.fn()}
+        onToggleMinimize={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy Logs" }));
+
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(SAMPLE_LOGS.map((l) => l.text).join("\n"));
+      expect(screen.getByRole("button", { name: "Copied" })).toBeTruthy();
+    });
+  });
+
+  it("shows Re-run button on terminal statuses, hides it while running, and invokes onRerun", () => {
+    const onRerun = vi.fn();
+
+    const { rerender } = render(
+      <RunnerDrawer
+        isOpen
+        isMinimized={false}
+        runId="run-active"
+        command="pnpm test"
+        status="running"
+        startedAt="2026-12-26T10:00:00.000Z"
+        finishedAt={null}
+        exitCode={null}
+        logs={SAMPLE_LOGS}
+        errorMessage={null}
+        isCancelling={false}
+        onCancel={vi.fn()}
+        onRerun={onRerun}
+        onToggleMinimize={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: "Re-run" })).toBeNull();
+
+    rerender(
+      <RunnerDrawer
+        isOpen
+        isMinimized={false}
+        runId="run-failed"
+        command="pnpm test"
+        status="failed"
+        startedAt="2026-12-26T10:00:00.000Z"
+        finishedAt="2026-12-26T10:00:05.000Z"
+        exitCode={1}
+        logs={SAMPLE_LOGS}
+        errorMessage="Tests failed"
+        isCancelling={false}
+        onCancel={vi.fn()}
+        onRerun={onRerun}
+        onToggleMinimize={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Re-run" }));
+    expect(onRerun).toHaveBeenCalledTimes(1);
   });
 });

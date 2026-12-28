@@ -1,6 +1,8 @@
 import type {
+  DetectedRunnerCommand,
   FileDetailResponse,
   RunLogEvent,
+  RunStartRequest,
   TestingSetupGap,
   TransportClient,
   WorkspaceAnalysis,
@@ -18,7 +20,7 @@ import {
 } from "./components/RunnerDrawer";
 import { SourceInspector } from "./components/SourceInspector";
 import { TestingSetupBanner } from "./components/TestingSetupBanner";
-import { WorkspaceBar } from "./components/WorkspaceBar";
+import { type CoverageRunOptions, WorkspaceBar } from "./components/WorkspaceBar";
 import { WorkspacePickerModal } from "./components/WorkspacePickerModal";
 import { triggerTextDownload, tryCopyToClipboard } from "./lib/export-utils";
 import { TransportError } from "./transport/http-client";
@@ -112,6 +114,8 @@ export function App({ transport }: AppProps) {
 
   // T16 Live SSE Runner state
   const [runner, setRunner] = useState<RunnerState>(INITIAL_RUNNER_STATE);
+  const [runnerCommands, setRunnerCommands] = useState<DetectedRunnerCommand[]>([]);
+  const [lastRunRequest, setLastRunRequest] = useState<RunStartRequest | null>(null);
   const [isStartingRun, setIsStartingRun] = useState(false);
   const [isCancellingRun, setIsCancellingRun] = useState(false);
 
@@ -186,14 +190,33 @@ export function App({ transport }: AppProps) {
     [showToast, transport],
   );
 
+  const loadRunnerCommands = useCallback(
+    async (workspacePath: string) => {
+      try {
+        const commands = await transport.listRunnerCommands(workspacePath);
+        if (analysisRef.current?.workspacePath === workspacePath) {
+          setRunnerCommands(commands);
+        }
+      } catch {
+        if (analysisRef.current?.workspacePath === workspacePath) {
+          setRunnerCommands([]);
+        }
+      }
+    },
+    [transport],
+  );
+
   const loadActiveWorkspace = useCallback(async () => {
     setWorkspaceError(null);
     try {
       const data = await transport.getAnalysis("");
+      analysisRef.current = data;
       setAnalysis(data);
+      void loadRunnerCommands(data.workspacePath);
     } catch (err) {
       if (err instanceof TransportError && err.status === 404) {
         setAnalysis(null);
+        setRunnerCommands([]);
       } else {
         setWorkspaceError(
           err instanceof Error ? err.message : "Failed to load active workspace analysis.",
@@ -202,7 +225,7 @@ export function App({ transport }: AppProps) {
     } finally {
       setIsLoadingWorkspace(false);
     }
-  }, [transport]);
+  }, [loadRunnerCommands, transport]);
 
   useEffect(() => {
     void loadActiveWorkspace();
@@ -214,6 +237,8 @@ export function App({ transport }: AppProps) {
       unsubscribeRunRef.current?.();
       unsubscribeRunRef.current = null;
       setRunner(INITIAL_RUNNER_STATE);
+      setLastRunRequest(null);
+      analysisRef.current = next;
       setAnalysis(next);
       setDiffOnly(false);
       setSelectedFilePath(null);
@@ -221,8 +246,9 @@ export function App({ transport }: AppProps) {
       setFileError(null);
       setMutationNotice(null);
       setWorkspaceError(null);
+      void loadRunnerCommands(next.workspacePath);
     },
-    [transport],
+    [loadRunnerCommands, transport],
   );
 
   const handleToggleDiffOnly = useCallback(
@@ -265,7 +291,9 @@ export function App({ transport }: AppProps) {
       const refreshed = diffOnly
         ? await transport.getAnalysis(scanned.workspacePath, { diffOnly: true })
         : scanned;
+      analysisRef.current = refreshed;
       setAnalysis(refreshed);
+      void loadRunnerCommands(refreshed.workspacePath);
       if (selectedFilePath) {
         const stillExists = refreshed.files.some((f) => f.path === selectedFilePath);
         if (stillExists) {
@@ -284,7 +312,7 @@ export function App({ transport }: AppProps) {
     } finally {
       setIsRefreshing(false);
     }
-  }, [analysis, diffOnly, selectedFilePath, transport]);
+  }, [analysis, diffOnly, loadRunnerCommands, selectedFilePath, transport]);
 
   const handleSelectFile = useCallback(
     async (filePath: string) => {
@@ -331,7 +359,9 @@ export function App({ transport }: AppProps) {
           ...(gap.ecosystem ? { ecosystem: gap.ecosystem } : {}),
           diffOnly: diffOnlyRef.current,
         });
+        analysisRef.current = response.analysis;
         setAnalysis(response.analysis);
+        void loadRunnerCommands(response.analysis.workspacePath);
         const hintSuffix = response.nextSteps.length > 0 ? ` Next: ${response.nextSteps[0]}` : "";
         showToast("success", `${response.summary}${hintSuffix}`);
       } catch (err) {
@@ -343,7 +373,7 @@ export function App({ transport }: AppProps) {
         setConfiguringGapId(null);
       }
     },
-    [showToast, transport],
+    [loadRunnerCommands, showToast, transport],
   );
 
   const handleExportChecklist = useCallback(
@@ -604,68 +634,93 @@ export function App({ transport }: AppProps) {
     [refreshAnalysisAfterRun, showToast],
   );
 
-  const handleRunCoverage = useCallback(async () => {
-    const active = analysisRef.current;
-    if (!active) {
-      return;
-    }
+  const handleRunCoverage = useCallback(
+    async (options?: CoverageRunOptions) => {
+      const active = analysisRef.current;
+      if (!active) {
+        return;
+      }
 
-    unsubscribeRunRef.current?.();
-    unsubscribeRunRef.current = null;
-    logSeqRef.current = 0;
-
-    setIsStartingRun(true);
-    setIsCancellingRun(false);
-
-    try {
-      const started = await transport.startCoverageRun({
+      const request: RunStartRequest = {
         workspacePath: active.workspacePath,
         mode: "coverage",
-      });
+        ...(options?.ecosystem ? { ecosystem: options.ecosystem } : {}),
+        ...(options?.projectPath ? { projectPath: options.projectPath } : {}),
+        ...(options?.command ? { command: options.command } : {}),
+      };
 
-      setRunner({
-        isOpen: true,
-        isMinimized: false,
-        runId: started.runId,
-        command: started.command,
-        status: started.status,
-        startedAt: started.startedAt,
-        finishedAt: null,
-        exitCode: null,
-        logs: [],
-        errorMessage: null,
-      });
+      setIsStartingRun(true);
+      setIsCancellingRun(false);
 
-      const unsubscribe = transport.subscribeRunLogs(
-        started.runId,
-        (event) => handleRunEvent(event, active.workspacePath),
-        (err) => {
-          setRunner((prev) => ({
-            ...prev,
-            errorMessage: err.message,
-          }));
-        },
-      );
-      unsubscribeRunRef.current = unsubscribe;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Failed to start coverage run.";
-      setRunner({
-        isOpen: true,
-        isMinimized: false,
-        runId: null,
-        command: null,
-        status: "failed",
-        startedAt: new Date().toISOString(),
-        finishedAt: new Date().toISOString(),
-        exitCode: null,
-        logs: [],
-        errorMessage: message,
-      });
-      showToast("error", message);
-    } finally {
-      setIsStartingRun(false);
+      try {
+        const started = await transport.startCoverageRun(request);
+
+        unsubscribeRunRef.current?.();
+        unsubscribeRunRef.current = null;
+        logSeqRef.current = 0;
+        setLastRunRequest(request);
+
+        setRunner({
+          isOpen: true,
+          isMinimized: false,
+          runId: started.runId,
+          command: started.command,
+          status: started.status,
+          startedAt: started.startedAt,
+          finishedAt: null,
+          exitCode: null,
+          logs: [],
+          errorMessage: null,
+        });
+
+        const unsubscribe = transport.subscribeRunLogs(
+          started.runId,
+          (event) => handleRunEvent(event, active.workspacePath),
+          (err) => {
+            setRunner((prev) => ({
+              ...prev,
+              errorMessage: err.message,
+            }));
+          },
+        );
+        unsubscribeRunRef.current = unsubscribe;
+      } catch (err) {
+        if (options?.command && err instanceof TransportError && err.status === 400) {
+          throw err;
+        }
+        const message = err instanceof Error ? err.message : "Failed to start coverage run.";
+        setLastRunRequest(request);
+        setRunner({
+          isOpen: true,
+          isMinimized: false,
+          runId: null,
+          command: options?.command ?? null,
+          status: "failed",
+          startedAt: new Date().toISOString(),
+          finishedAt: new Date().toISOString(),
+          exitCode: null,
+          logs: [],
+          errorMessage: message,
+        });
+        showToast("error", message);
+      } finally {
+        setIsStartingRun(false);
+      }
+    },
+    [handleRunEvent, showToast, transport],
+  );
+
+  const handleRerun = useCallback(() => {
+    if (!lastRunRequest) {
+      void handleRunCoverage();
+      return;
     }
-  }, [handleRunEvent, showToast, transport]);
+    void handleRunCoverage({
+      ...(lastRunRequest.ecosystem ? { ecosystem: lastRunRequest.ecosystem } : {}),
+      ...(lastRunRequest.projectPath ? { projectPath: lastRunRequest.projectPath } : {}),
+      ...(lastRunRequest.command ? { command: lastRunRequest.command } : {}),
+    });
+  }, [handleRunCoverage, lastRunRequest]);
 
   const handleCancelRun = useCallback(async () => {
     if (!runner.runId) {
@@ -719,9 +774,10 @@ export function App({ transport }: AppProps) {
         isExportingChecklist={isExportingChecklist}
         isStartingRun={isStartingRun}
         isRunActive={isRunActive && runner.runId !== null}
+        runnerCommands={runnerCommands}
         onToggleDiffOnly={(next) => void handleToggleDiffOnly(next)}
         onExportChecklist={() => void handleExportChecklist()}
-        onRunCoverage={() => void handleRunCoverage()}
+        onRunCoverage={(options) => handleRunCoverage(options)}
         onOpenPicker={() => setIsPickerOpen(true)}
         onRefresh={() => void handleRefreshWorkspace()}
         onLogoClick={handleBackToQueue}
@@ -814,7 +870,10 @@ export function App({ transport }: AppProps) {
         logs={runner.logs}
         errorMessage={runner.errorMessage}
         isCancelling={isCancellingRun}
+        isStartingRun={isStartingRun}
         onCancel={() => void handleCancelRun()}
+        onRerun={handleRerun}
+        onNotify={showToast}
         onToggleMinimize={() =>
           setRunner((prev) => ({
             ...prev,
