@@ -21,6 +21,7 @@ function createMockTransport(overrides: Partial<TransportClient> = {}): Transpor
     selectWorkspace: vi.fn(),
     getAnalysis: vi.fn(),
     getFileDetail: vi.fn(),
+    listRunnerCommands: vi.fn().mockResolvedValue([]),
     startCoverageRun: vi.fn(),
     startMutationAudit: vi.fn(),
     cancelRun: vi.fn(),

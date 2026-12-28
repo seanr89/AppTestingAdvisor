@@ -1,6 +1,7 @@
 import type {
   ConfigureTestingSetupRequest,
   ConfigureTestingSetupResponse,
+  DetectedRunnerCommand,
   DirectoryListRequest,
   DirectoryListResponse,
   ExportRequest,
@@ -13,6 +14,7 @@ import type {
   PickDirectoryResponse,
   RecentWorkspace,
   RunCancelResponse,
+  RunCommandsResponse,
   RunLogEvent,
   RunStartRequest,
   RunStartResponse,
@@ -221,6 +223,11 @@ export class HttpTransportClient implements TransportClient {
     return this.request<FileDetailResponse>("GET", "/api/file", {
       params: { path: filePath },
     });
+  }
+
+  async listRunnerCommands(_workspacePath: string): Promise<DetectedRunnerCommand[]> {
+    const response = await this.request<RunCommandsResponse>("GET", "/api/runs/commands");
+    return response.commands;
   }
 
   startCoverageRun(request: RunStartRequest): Promise<RunStartResponse> {

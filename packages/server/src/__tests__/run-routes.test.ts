@@ -2,7 +2,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import os from "node:os";
 import path from "node:path";
 import { RunnerManager } from "@ata/core";
-import type { RunCancelResponse, RunLogEvent, RunStartResponse } from "@ata/shared";
+import type {
+  RunCancelResponse,
+  RunCommandsResponse,
+  RunLogEvent,
+  RunStartResponse,
+} from "@ata/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type ServerInstance, startServer } from "../app.js";
 
@@ -449,5 +454,50 @@ describe("run routes & SSE streaming", () => {
     expect(started.command).toContain("node --test");
     const snapshot = instance.runner.getRun(started.runId);
     expect(snapshot?.cwd).toBe(appTestsDir);
+  });
+
+  it("exposes detected runner commands via GET /api/runs/commands for polyglot workspaces", async () => {
+    const noWsRes = await fetch(`${instance.url}/api/runs/commands`);
+    expect(noWsRes.status).toBe(404);
+
+    const tsDir = path.join(workspaceDir, "ts-app");
+    const dotnetDir = path.join(workspaceDir, "dotnet-api");
+    mkdirSync(tsDir, { recursive: true });
+    mkdirSync(dotnetDir, { recursive: true });
+    writeFileSync(
+      path.join(tsDir, "package.json"),
+      JSON.stringify({ name: "ts-app", devDependencies: { vitest: "^3.0.0" } }),
+    );
+    writeFileSync(
+      path.join(dotnetDir, "DotNetApi.Tests.csproj"),
+      `<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+  </ItemGroup>
+</Project>`,
+    );
+
+    await selectWorkspace();
+
+    const commandsRes = await fetch(`${instance.url}/api/runs/commands`);
+    expect(commandsRes.status).toBe(200);
+    const payload = (await commandsRes.json()) as RunCommandsResponse;
+    expect(payload.commands).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          ecosystem: "node-ts",
+          projectPath: "ts-app",
+          label: "Vitest coverage (ts-app)",
+          displayCommand: "npx vitest run --coverage",
+        }),
+        expect.objectContaining({
+          ecosystem: "dotnet",
+          projectPath: "dotnet-api",
+          label: "dotnet test coverage (DotNetApi.Tests)",
+          displayCommand: expect.stringContaining("dotnet test DotNetApi.Tests.csproj"),
+        }),
+      ]),
+    );
   });
 });

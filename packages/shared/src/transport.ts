@@ -62,12 +62,25 @@ export interface FileDetailResponse {
   language: SourceLanguage;
 }
 
+export interface DetectedRunnerCommand {
+  label: string;
+  ecosystem: Ecosystem;
+  projectPath: string;
+  displayCommand: string;
+}
+
+export interface RunCommandsResponse {
+  commands: DetectedRunnerCommand[];
+}
+
 export interface RunStartRequest {
   workspacePath: string;
   ecosystem?: Ecosystem;
   projectPath?: string;
   filePath?: string;
   mode?: RunMode;
+  /** Optional explicit user override command string (safely parsed with no shell interpolation). */
+  command?: string;
 }
 
 export interface RunStartResponse {
@@ -173,6 +186,7 @@ export interface TransportClient {
   selectWorkspace(request: WorkspaceSelectRequest): Promise<WorkspaceAnalysis>;
   getAnalysis(workspacePath: string, options?: { diffOnly?: boolean }): Promise<WorkspaceAnalysis>;
   getFileDetail(workspacePath: string, filePath: string): Promise<FileDetailResponse>;
+  listRunnerCommands(workspacePath: string): Promise<DetectedRunnerCommand[]>;
   startCoverageRun(request: RunStartRequest): Promise<RunStartResponse>;
   startMutationAudit(request: MutationAuditRequest): Promise<MutationAuditResponse>;
   cancelRun(runId: string): Promise<RunCancelResponse>;

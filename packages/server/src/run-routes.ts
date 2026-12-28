@@ -3,16 +3,20 @@ import path from "node:path";
 import {
   detectRunnerCommands,
   detectWorkspace,
+  formatCommandDisplay,
   parseCommandOverride,
   RunAlreadyActiveError,
   type RunnerCommand,
   type RunnerManager,
   type RunSnapshot,
+  toPosixPath,
   UnsafeCommandError,
 } from "@ata/core";
 import type {
+  DetectedRunnerCommand,
   Ecosystem,
   RunCancelResponse,
+  RunCommandsResponse,
   RunLogEvent,
   RunMode,
   RunStartRequest,
@@ -30,8 +34,6 @@ const MAX_TIMEOUT_MS = 60 * 60 * 1000;
 const SSE_HEARTBEAT_MS = 15_000;
 
 export interface ParsedRunStartRequest extends RunStartRequest {
-  /** Optional explicit user override command string (safely parsed with no shell interpolation). */
-  command?: string;
   /** Optional timeout override in milliseconds. */
   timeoutMs?: number;
 }
@@ -367,6 +369,32 @@ export async function handleRunRoute(
       throw error;
     }
 
+    return true;
+  }
+
+  // GET /api/runs/commands
+  if (method === "GET" && pathname === "/api/runs/commands") {
+    const activeAnalysis = ctx.getActiveAnalysis();
+    if (activeAnalysis === null) {
+      ctx.sendError(res, 404, "No active workspace selected.");
+      return true;
+    }
+
+    const detection = detectWorkspace(activeAnalysis.workspacePath);
+    const detected = detectRunnerCommands(activeAnalysis.workspacePath, detection.projects);
+    const commands: DetectedRunnerCommand[] = detected.map((cmd) => {
+      const rel = path.relative(activeAnalysis.workspacePath, cmd.cwd);
+      const projectPath = rel === "" ? "." : toPosixPath(rel);
+      return {
+        label: cmd.label,
+        ecosystem: cmd.ecosystem,
+        projectPath,
+        displayCommand: formatCommandDisplay(cmd.command, cmd.args),
+      };
+    });
+
+    const response: RunCommandsResponse = { commands };
+    ctx.sendJson(res, 200, response);
     return true;
   }
 

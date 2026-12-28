@@ -1,17 +1,21 @@
 import type { RunStatus } from "@ata/shared";
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
+  Copy,
   Loader2,
+  RotateCw,
   Square,
   Terminal,
   X,
   XCircle,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { tryCopyToClipboard } from "../lib/export-utils";
 
 export type RunnerDisplayStatus = RunStatus | "timeout";
 
@@ -34,7 +38,10 @@ export interface RunnerDrawerProps {
   logs: readonly RunnerLogLine[];
   errorMessage: string | null;
   isCancelling: boolean;
+  isStartingRun?: boolean;
   onCancel: () => void;
+  onRerun?: () => void;
+  onNotify?: (tone: "success" | "error" | "info", message: string) => void;
   onToggleMinimize: () => void;
   onClose: () => void;
 }
@@ -118,13 +125,45 @@ export function RunnerDrawer({
   logs,
   errorMessage,
   isCancelling,
+  isStartingRun = false,
   onCancel,
+  onRerun,
+  onNotify,
   onToggleMinimize,
   onClose,
 }: RunnerDrawerProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [copiedLogs, setCopiedLogs] = useState(false);
   const isActive = status === "queued" || status === "running";
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyLogs = async () => {
+    if (logs.length === 0) {
+      return;
+    }
+    const text = logs.map((entry) => entry.text).join("\n");
+    const copied = await tryCopyToClipboard(text);
+    if (copied) {
+      setCopiedLogs(true);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        setCopiedLogs(false);
+      }, 2000);
+    } else {
+      onNotify?.("error", "Clipboard is unavailable in this context.");
+    }
+  };
 
   useEffect(() => {
     if (!isOpen || !isActive) {
@@ -210,6 +249,43 @@ export function RunnerDrawer({
           <span className="hidden font-mono text-[10px] text-slate-500 sm:inline">
             {logs.length} {logs.length === 1 ? "line" : "lines"}
           </span>
+
+          <button
+            type="button"
+            onClick={() => void handleCopyLogs()}
+            disabled={logs.length === 0}
+            title={logs.length === 0 ? "No log output to copy" : "Copy runner logs to clipboard"}
+            className="inline-flex h-6 items-center gap-1 rounded border border-[#2a364a] bg-[#141a25] px-2 text-[11px] font-medium text-slate-200 transition hover:border-slate-500 hover:bg-[#1b2231] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+          >
+            {copiedLogs ? (
+              <>
+                <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                <span className="text-emerald-300">Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3 w-3 text-slate-300" aria-hidden="true" />
+                <span>Copy Logs</span>
+              </>
+            )}
+          </button>
+
+          {!isActive && onRerun ? (
+            <button
+              type="button"
+              onClick={onRerun}
+              disabled={isStartingRun}
+              title="Re-run the last coverage command"
+              className="inline-flex h-6 items-center gap-1 rounded border border-sky-500/45 bg-sky-500/15 px-2 text-[11px] font-medium text-sky-200 transition hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+            >
+              {isStartingRun ? (
+                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+              ) : (
+                <RotateCw className="h-3 w-3" aria-hidden="true" />
+              )}
+              <span>Re-run</span>
+            </button>
+          ) : null}
 
           {isActive ? (
             <button
