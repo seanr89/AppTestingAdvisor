@@ -12,8 +12,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AnalysisWarningsBanner } from "./components/AnalysisWarningsBanner";
 import { EmptyState } from "./components/EmptyState";
 import { ExportPreviewModal } from "./components/ExportPreviewModal";
-import { KpiStrip } from "./components/KpiStrip";
-import { PriorityQueue } from "./components/PriorityQueue";
+import { type KpiFilterTarget, KpiStrip } from "./components/KpiStrip";
+import {
+  DEFAULT_PRIORITY_QUEUE_FILTERS,
+  PriorityQueue,
+  type PriorityQueueFilterState,
+} from "./components/PriorityQueue";
 import {
   type RunnerDisplayStatus,
   RunnerDrawer,
@@ -100,6 +104,10 @@ export function App({ transport }: AppProps) {
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
 
   const [isPickerOpen, setIsPickerOpen] = useState(false);
+
+  const [queueFilters, setQueueFilters] = useState<PriorityQueueFilterState>(
+    DEFAULT_PRIORITY_QUEUE_FILTERS,
+  );
 
   const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
   const [fileDetail, setFileDetail] = useState<FileDetailResponse | null>(null);
@@ -242,6 +250,7 @@ export function App({ transport }: AppProps) {
       analysisRef.current = next;
       setAnalysis(next);
       setDiffOnly(false);
+      setQueueFilters(DEFAULT_PRIORITY_QUEUE_FILTERS);
       setSelectedFilePath(null);
       setFileDetail(null);
       setFileError(null);
@@ -342,6 +351,18 @@ export function App({ transport }: AppProps) {
     setFileDetail(null);
     setFileError(null);
     setMutationNotice(null);
+  }, []);
+
+  const handleKpiFilterSelect = useCallback((target: KpiFilterTarget) => {
+    if (target === "all") {
+      setQueueFilters(DEFAULT_PRIORITY_QUEUE_FILTERS);
+      return;
+    }
+    setQueueFilters((prev) =>
+      prev.gapFilter === target
+        ? { ...prev, gapFilter: "all" }
+        : { ...DEFAULT_PRIORITY_QUEUE_FILTERS, gapFilter: target },
+    );
   }, []);
 
   const handleConfigureTestingSetup = useCallback(
@@ -825,7 +846,16 @@ export function App({ transport }: AppProps) {
               </div>
             ) : null}
 
-            <KpiStrip analysis={analysis} />
+            <KpiStrip
+              analysis={analysis}
+              activeFilter={
+                queueFilters.gapFilter === "uncovered-branches" ||
+                queueFilters.gapFilter === "high-risk"
+                  ? queueFilters.gapFilter
+                  : null
+              }
+              onFilterSelect={handleKpiFilterSelect}
+            />
 
             <TestingSetupBanner
               gaps={analysis.testingSetupGaps}
@@ -840,6 +870,8 @@ export function App({ transport }: AppProps) {
               ecosystems={analysis.ecosystems}
               selectedFilePath={selectedFilePath}
               diffOnly={diffOnly}
+              filters={queueFilters}
+              onFiltersChange={setQueueFilters}
               onSelectFile={(filePath) => void handleSelectFile(filePath)}
             />
           </>

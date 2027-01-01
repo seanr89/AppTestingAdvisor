@@ -14,17 +14,20 @@ import {
   ArrowUpDown,
   ChevronRight,
   GitCommitHorizontal,
+  RotateCcw,
   Search,
   X,
 } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   formatEcosystemLabel,
   formatPercent,
   getUncoveredBranchCount,
+  isHighRiskFile,
   splitPathDirAndName,
 } from "../lib/coverage";
 import {
+  ADVISORY_CATEGORY_ORDER,
   getAdvisoryCategoryMeta,
   getFileMaxComplexity,
   getHighestRiskSymbol,
@@ -34,6 +37,35 @@ import { CoverageBar, coverageTextClass, EcosystemBadge } from "./Badges";
 import { RiskBreakdownPopover } from "./RiskBreakdownPopover";
 
 export type EcosystemFilter = "all" | Ecosystem;
+
+export type CoverageGapFilter =
+  "all" | "has-gaps" | "zero-cov" | "uncovered-branches" | "high-risk";
+
+export interface PriorityQueueFilterState {
+  ecosystem: EcosystemFilter;
+  search: string;
+  staleOnly: boolean;
+  advisoryCategory: AdvisoryCategory | "all";
+  gapFilter: CoverageGapFilter;
+}
+
+export const DEFAULT_PRIORITY_QUEUE_FILTERS: PriorityQueueFilterState = {
+  ecosystem: "all",
+  search: "",
+  staleOnly: false,
+  advisoryCategory: "all",
+  gapFilter: "all",
+};
+
+export function hasActivePriorityQueueFilters(filters: PriorityQueueFilterState): boolean {
+  return (
+    filters.ecosystem !== "all" ||
+    filters.search.trim().length > 0 ||
+    filters.staleOnly ||
+    filters.advisoryCategory !== "all" ||
+    filters.gapFilter !== "all"
+  );
+}
 
 export interface PriorityQueueRow extends FileAnalysisRecord {
   uncoveredBranches: number;
@@ -47,7 +79,46 @@ export interface PriorityQueueProps {
   ecosystems: readonly Ecosystem[];
   selectedFilePath: string | null;
   diffOnly?: boolean;
+  filters?: PriorityQueueFilterState;
+  onFiltersChange?: (next: PriorityQueueFilterState) => void;
   onSelectFile: (filePath: string) => void;
+}
+
+function fileHasGaps(file: FileAnalysisRecord): boolean {
+  return (
+    file.uncoveredLines.length > 0 ||
+    getUncoveredBranchCount(file) > 0 ||
+    file.survivingMutants.length > 0 ||
+    file.advisories.length > 0 ||
+    file.riskScore > 0
+  );
+}
+
+function fileMatchesAdvisoryCategory(
+  file: FileAnalysisRecord,
+  category: AdvisoryCategory,
+): boolean {
+  return (
+    file.topAdvisoryCategory === category ||
+    file.advisories.some((advisory) => advisory.category === category)
+  );
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName.toLowerCase();
+  return tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable;
+}
+
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  return Boolean(
+    target.closest("button, a, input, textarea, select, [role='button'], tr[tabindex]"),
+  );
 }
 
 export function filterPriorityQueueRows(
@@ -56,9 +127,14 @@ export function filterPriorityQueueRows(
     ecosystem: EcosystemFilter;
     search: string;
     staleOnly?: boolean;
+    advisoryCategory?: AdvisoryCategory | "all";
+    gapFilter?: CoverageGapFilter;
   },
 ): PriorityQueueRow[] {
   const query = options.search.trim().toLowerCase();
+  const advisoryCategory = options.advisoryCategory ?? "all";
+  const gapFilter = options.gapFilter ?? "all";
+
   return files
     .filter((file) => {
       if (options.ecosystem !== "all" && file.ecosystem !== options.ecosystem) {
@@ -67,8 +143,29 @@ export function filterPriorityQueueRows(
       if (options.staleOnly && !file.isCoverageStale) {
         return false;
       }
-      if (query.length > 0 && !file.path.toLowerCase().includes(query)) {
+      if (advisoryCategory !== "all" && !fileMatchesAdvisoryCategory(file, advisoryCategory)) {
         return false;
+      }
+      if (gapFilter === "has-gaps" && !fileHasGaps(file)) {
+        return false;
+      }
+      if (gapFilter === "zero-cov" && file.lineCoveragePct !== 0) {
+        return false;
+      }
+      if (gapFilter === "uncovered-branches" && getUncoveredBranchCount(file) === 0) {
+        return false;
+      }
+      if (gapFilter === "high-risk" && !isHighRiskFile(file)) {
+        return false;
+      }
+      if (query.length > 0) {
+        const matchesPath = file.path.toLowerCase().includes(query);
+        const matchesSymbol = file.symbols.some((symbol) =>
+          symbol.name.toLowerCase().includes(query),
+        );
+        if (!matchesPath && !matchesSymbol) {
+          return false;
+        }
       }
       return true;
     })
@@ -88,7 +185,7 @@ function SortIcon({ direction }: { direction: false | "asc" | "desc" }) {
   if (direction === "desc") {
     return <ArrowDown className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />;
   }
-  return <ArrowUpDown className="h-3 w-3 text-slate-600" aria-hidden="true" />;
+  return <ArrowUpDown className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />;
 }
 
 export function PriorityQueue({
@@ -96,13 +193,79 @@ export function PriorityQueue({
   ecosystems,
   selectedFilePath,
   diffOnly = false,
+  filters,
+  onFiltersChange,
   onSelectFile,
 }: PriorityQueueProps) {
-  const [ecosystemFilter, setEcosystemFilter] = useState<EcosystemFilter>("all");
-  const [search, setSearch] = useState("");
-  const [staleOnly, setStaleOnly] = useState(false);
+  const [internalFilters, setInternalFilters] = useState<PriorityQueueFilterState>(
+    DEFAULT_PRIORITY_QUEUE_FILTERS,
+  );
+  const activeFilters = filters ?? internalFilters;
+  const activeFiltersRef = useRef<PriorityQueueFilterState>(activeFilters);
+  activeFiltersRef.current = activeFilters;
+
+  const updateFilters = useCallback(
+    (patch: Partial<PriorityQueueFilterState>) => {
+      const next: PriorityQueueFilterState = {
+        ...activeFiltersRef.current,
+        ...patch,
+      };
+      if (onFiltersChange) {
+        onFiltersChange(next);
+      } else {
+        setInternalFilters(next);
+      }
+    },
+    [onFiltersChange],
+  );
+
+  const resetFilters = useCallback(() => {
+    if (onFiltersChange) {
+      onFiltersChange(DEFAULT_PRIORITY_QUEUE_FILTERS);
+    } else {
+      setInternalFilters(DEFAULT_PRIORITY_QUEUE_FILTERS);
+    }
+  }, [onFiltersChange]);
+
+  const categorySelectId = useId();
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const rowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
+  const [activeRowIndex, setActiveRowIndex] = useState(-1);
 
   const staleCount = useMemo(() => files.filter((file) => file.isCoverageStale).length, [files]);
+  const hasGapsCount = useMemo(() => files.filter((file) => fileHasGaps(file)).length, [files]);
+  const zeroCovCount = useMemo(
+    () => files.filter((file) => file.lineCoveragePct === 0).length,
+    [files],
+  );
+  const uncoveredBranchesCount = useMemo(
+    () => files.filter((file) => getUncoveredBranchCount(file) > 0).length,
+    [files],
+  );
+  const highRiskCount = useMemo(() => files.filter((file) => isHighRiskFile(file)).length, [files]);
+
+  const categoryOptions = useMemo(() => {
+    const counts = new Map<AdvisoryCategory, number>();
+    for (const file of files) {
+      const seen = new Set<AdvisoryCategory>();
+      if (file.topAdvisoryCategory) {
+        seen.add(file.topAdvisoryCategory);
+      }
+      for (const advisory of file.advisories) {
+        seen.add(advisory.category);
+      }
+      for (const category of seen) {
+        counts.set(category, (counts.get(category) ?? 0) + 1);
+      }
+    }
+    return ADVISORY_CATEGORY_ORDER.filter(
+      (category) => (counts.get(category) ?? 0) > 0 || activeFilters.advisoryCategory === category,
+    ).map((category) => ({
+      category,
+      meta: getAdvisoryCategoryMeta(category),
+      count: counts.get(category) ?? 0,
+    }));
+  }, [activeFilters.advisoryCategory, files]);
 
   // Always sort by riskScore descending by default, tie-breaking deterministically by path ascending.
   const [sorting, setSorting] = useState<SortingState>([
@@ -126,11 +289,20 @@ export function PriorityQueue({
   const rows = useMemo(
     () =>
       filterPriorityQueueRows(files, {
-        ecosystem: ecosystemFilter,
-        search,
-        staleOnly,
+        ecosystem: activeFilters.ecosystem,
+        search: activeFilters.search,
+        staleOnly: activeFilters.staleOnly,
+        advisoryCategory: activeFilters.advisoryCategory,
+        gapFilter: activeFilters.gapFilter,
       }),
-    [files, ecosystemFilter, search, staleOnly],
+    [
+      files,
+      activeFilters.ecosystem,
+      activeFilters.search,
+      activeFilters.staleOnly,
+      activeFilters.advisoryCategory,
+      activeFilters.gapFilter,
+    ],
   );
 
   const columns = useMemo<ColumnDef<PriorityQueueRow>[]>(
@@ -320,6 +492,98 @@ export function PriorityQueue({
     getSortedRowModel: getSortedRowModel(),
   });
 
+  const sortedRows = table.getRowModel().rows;
+  const sortedRowsRef = useRef(sortedRows);
+  sortedRowsRef.current = sortedRows;
+  const activeRowIndexRef = useRef(activeRowIndex);
+  activeRowIndexRef.current = activeRowIndex;
+
+  useEffect(() => {
+    setActiveRowIndex((prev) => {
+      if (sortedRows.length === 0) {
+        return -1;
+      }
+      if (prev >= sortedRows.length) {
+        return sortedRows.length - 1;
+      }
+      return prev;
+    });
+  }, [sortedRows.length]);
+
+  useEffect(() => {
+    const scrollToRowAt = (index: number) => {
+      const targetRow = sortedRowsRef.current[index];
+      if (!targetRow) {
+        return;
+      }
+      const el = rowRefs.current.get(targetRow.original.path);
+      if (el && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ block: "nearest" });
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) {
+        return;
+      }
+      if (isEditableElement(event.target)) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"]') !== null) {
+        return;
+      }
+
+      if (event.key === "/") {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
+      const currentRows = sortedRowsRef.current;
+      if (currentRows.length === 0) {
+        return;
+      }
+
+      if (event.key === "j" || event.key === "ArrowDown") {
+        event.preventDefault();
+        setActiveRowIndex((prev) => {
+          const next = prev < 0 ? 0 : Math.min(prev + 1, currentRows.length - 1);
+          scrollToRowAt(next);
+          return next;
+        });
+        return;
+      }
+
+      if (event.key === "k" || event.key === "ArrowUp") {
+        event.preventDefault();
+        setActiveRowIndex((prev) => {
+          const next = prev < 0 ? currentRows.length - 1 : Math.max(prev - 1, 0);
+          scrollToRowAt(next);
+          return next;
+        });
+        return;
+      }
+
+      if (event.key === "Enter") {
+        if (isInteractiveTarget(event.target)) {
+          return;
+        }
+        const index = activeRowIndexRef.current;
+        if (index >= 0 && index < currentRows.length) {
+          const targetRow = currentRows[index];
+          if (targetRow) {
+            event.preventDefault();
+            onSelectFile(targetRow.original.path);
+          }
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onSelectFile]);
+
   const filterPills: { value: EcosystemFilter; label: string; count: number }[] = [
     { value: "all", label: "All", count: files.length },
     ...ecosystems.map((eco) => ({
@@ -328,6 +592,8 @@ export function PriorityQueue({
       count: files.filter((file) => file.ecosystem === eco).length,
     })),
   ];
+
+  const hasActiveFilters = hasActivePriorityQueueFilters(activeFilters);
 
   const isNumericColumn = (id: string) =>
     id === "maxComplexity" ||
@@ -342,79 +608,192 @@ export function PriorityQueue({
       className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-[#1f2837] bg-[#111620]"
     >
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#1f2837] px-4 py-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="mr-1 text-xs font-semibold tracking-wider text-slate-300 uppercase">
-            Priority Queue
-          </h2>
-          {diffOnly ? (
-            <span className="inline-flex items-center rounded-full border border-sky-400/45 bg-sky-500/15 px-2 py-0.5 font-mono text-[10px] font-medium text-sky-200">
-              Git Diff Only
-            </span>
-          ) : null}
-          <fieldset
-            className="flex items-center gap-1 border-0 p-0"
-            aria-label="Filter by ecosystem"
-          >
-            {filterPills.map((pill) => {
-              const active = ecosystemFilter === pill.value;
-              return (
-                <button
-                  key={pill.value}
-                  type="button"
-                  onClick={() => setEcosystemFilter(pill.value)}
-                  aria-pressed={active}
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
-                    active
-                      ? "border-sky-400/50 bg-sky-500/15 text-sky-200"
-                      : "border-[#263245] bg-[#0e131c] text-slate-400 hover:border-slate-500 hover:text-slate-200"
-                  }`}
-                >
-                  <span>{pill.label}</span>
-                  <span className="font-mono text-[10px] opacity-75">{pill.count}</span>
-                </button>
-              );
-            })}
-          </fieldset>
-
-          {staleCount > 0 ? (
-            <button
-              type="button"
-              onClick={() => setStaleOnly((prev) => !prev)}
-              aria-pressed={staleOnly}
-              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
-                staleOnly
-                  ? "border-amber-400/50 bg-amber-500/15 text-amber-200"
-                  : "border-[#263245] bg-[#0e131c] text-slate-400 hover:border-amber-500/40 hover:text-amber-200"
-              }`}
+      <div className="flex flex-col gap-2 border-b border-[#1f2837] px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="mr-1 text-xs font-semibold tracking-wider text-slate-300 uppercase">
+              Priority Queue
+            </h2>
+            {diffOnly ? (
+              <span className="inline-flex items-center rounded-full border border-sky-400/45 bg-sky-500/15 px-2 py-0.5 font-mono text-[10px] font-medium text-sky-200">
+                Git Diff Only
+              </span>
+            ) : null}
+            <fieldset
+              className="flex items-center gap-1 border-0 p-0"
+              aria-label="Filter by ecosystem"
             >
-              <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-              Stale ({staleCount})
-            </button>
-          ) : null}
+              {filterPills.map((pill) => {
+                const active = activeFilters.ecosystem === pill.value;
+                return (
+                  <button
+                    key={pill.value}
+                    type="button"
+                    onClick={() => updateFilters({ ecosystem: pill.value })}
+                    aria-pressed={active}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                      active
+                        ? "border-sky-400/50 bg-sky-500/15 text-sky-200"
+                        : "border-[#263245] bg-[#0e131c] text-slate-400 hover:border-slate-500 hover:text-slate-200"
+                    }`}
+                  >
+                    <span>{pill.label}</span>
+                    <span className="font-mono text-[10px] opacity-75">{pill.count}</span>
+                  </button>
+                );
+              })}
+            </fieldset>
+
+            {staleCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => updateFilters({ staleOnly: !activeFilters.staleOnly })}
+                aria-pressed={activeFilters.staleOnly}
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                  activeFilters.staleOnly
+                    ? "border-amber-400/50 bg-amber-500/15 text-amber-200"
+                    : "border-[#263245] bg-[#0e131c] text-slate-400 hover:border-amber-500/40 hover:text-amber-200"
+                }`}
+              >
+                <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                Stale ({staleCount})
+              </button>
+            ) : null}
+          </div>
+
+          <div className="relative w-full sm:w-64">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500"
+              aria-hidden="true"
+            />
+            <input
+              ref={searchInputRef}
+              type="search"
+              value={activeFilters.search}
+              onChange={(event) => updateFilters({ search: event.target.value })}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.currentTarget.blur();
+                }
+              }}
+              placeholder="Filter path or symbol… (/)"
+              aria-label="Filter files by path or symbol name"
+              className="h-8 w-full rounded-md border border-[#2a364a] bg-[#0b0e14] pr-7 pl-8 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+            />
+            {activeFilters.search ? (
+              <button
+                type="button"
+                onClick={() => updateFilters({ search: "" })}
+                aria-label="Clear search"
+                className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-500 hover:text-slate-200"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
         </div>
 
-        <div className="relative w-full sm:w-64">
-          <Search
-            className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="Filter file path…"
-            aria-label="Filter files by path"
-            className="h-8 w-full rounded-md border border-[#2a364a] bg-[#0b0e14] pr-7 pl-8 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
-          />
-          {search ? (
+        {/* Secondary Filter Row */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <fieldset
+              className="flex flex-wrap items-center gap-1 border-0 p-0"
+              aria-label="Filter by coverage status"
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  updateFilters({
+                    gapFilter: activeFilters.gapFilter === "has-gaps" ? "all" : "has-gaps",
+                  })
+                }
+                aria-pressed={activeFilters.gapFilter === "has-gaps"}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                  activeFilters.gapFilter === "has-gaps"
+                    ? "border-amber-400/50 bg-amber-500/15 text-amber-200"
+                    : "border-[#263245] bg-[#0e131c] text-slate-400 hover:border-slate-500 hover:text-slate-200"
+                }`}
+              >
+                <span>Has Gaps</span>
+                <span className="font-mono text-[10px] opacity-75">{hasGapsCount}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  updateFilters({
+                    gapFilter: activeFilters.gapFilter === "zero-cov" ? "all" : "zero-cov",
+                  })
+                }
+                aria-pressed={activeFilters.gapFilter === "zero-cov"}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 ${
+                  activeFilters.gapFilter === "zero-cov"
+                    ? "border-rose-400/50 bg-rose-500/15 text-rose-200"
+                    : "border-[#263245] bg-[#0e131c] text-slate-400 hover:border-slate-500 hover:text-slate-200"
+                }`}
+              >
+                <span>Zero Cov</span>
+                <span className="font-mono text-[10px] opacity-75">{zeroCovCount}</span>
+              </button>
+              {activeFilters.gapFilter === "uncovered-branches" ? (
+                <button
+                  type="button"
+                  onClick={() => updateFilters({ gapFilter: "all" })}
+                  aria-pressed={true}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-amber-500/15 px-2.5 py-0.5 text-xs font-medium text-amber-200 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                >
+                  <span>Uncovered Branches</span>
+                  <span className="font-mono text-[10px] opacity-75">{uncoveredBranchesCount}</span>
+                  <X className="h-3 w-3 opacity-80" aria-hidden="true" />
+                </button>
+              ) : null}
+              {activeFilters.gapFilter === "high-risk" ? (
+                <button
+                  type="button"
+                  onClick={() => updateFilters({ gapFilter: "all" })}
+                  aria-pressed={true}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-rose-400/50 bg-rose-500/15 px-2.5 py-0.5 text-xs font-medium text-rose-200 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+                >
+                  <span>High-Risk</span>
+                  <span className="font-mono text-[10px] opacity-75">{highRiskCount}</span>
+                  <X className="h-3 w-3 opacity-80" aria-hidden="true" />
+                </button>
+              ) : null}
+            </fieldset>
+
+            {categoryOptions.length > 0 ? (
+              <div className="flex items-center">
+                <label htmlFor={categorySelectId} className="sr-only">
+                  Filter by advisory category
+                </label>
+                <select
+                  id={categorySelectId}
+                  value={activeFilters.advisoryCategory}
+                  onChange={(event) =>
+                    updateFilters({
+                      advisoryCategory: event.target.value as AdvisoryCategory | "all",
+                    })
+                  }
+                  className="h-7 rounded-md border border-[#2a364a] bg-[#0b0e14] px-2 font-mono text-[11px] text-slate-200 focus:border-sky-400 focus:outline-none"
+                >
+                  <option value="all">All advisories</option>
+                  {categoryOptions.map(({ category, meta, count }) => (
+                    <option key={category} value={category}>
+                      {meta.label} ({count})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
+          </div>
+
+          {hasActiveFilters ? (
             <button
               type="button"
-              onClick={() => setSearch("")}
-              aria-label="Clear search"
-              className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-500 hover:text-slate-200"
+              onClick={resetFilters}
+              className="inline-flex items-center gap-1 rounded-md border border-[#2a364a] bg-[#0e131c] px-2.5 py-1 text-[11px] font-medium text-slate-300 transition hover:border-sky-400/50 hover:text-sky-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
             >
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
+              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+              Reset Filters
             </button>
           ) : null}
         </div>
@@ -459,30 +838,57 @@ export function PriorityQueue({
             ))}
           </thead>
           <tbody className="divide-y divide-[#1a2230]">
-            {table.getRowModel().rows.length === 0 ? (
+            {sortedRows.length === 0 ? (
               <tr>
                 <td
                   colSpan={columns.length}
                   className="px-4 py-12 text-center text-xs text-slate-400"
                 >
-                  {diffOnly && files.length === 0
-                    ? "No modified files detected in the current Git diff."
-                    : "No files match the current filters."}
+                  <div className="flex flex-col items-center gap-3">
+                    <span>
+                      {diffOnly && files.length === 0
+                        ? "No modified files detected in the current Git diff."
+                        : "No files match the current filters."}
+                    </span>
+                    {hasActiveFilters ? (
+                      <button
+                        type="button"
+                        onClick={resetFilters}
+                        className="inline-flex items-center gap-1 rounded-md border border-[#2a364a] bg-[#0e131c] px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:border-sky-400/50 hover:text-sky-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                      >
+                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                        Reset Filters
+                      </button>
+                    ) : null}
+                  </div>
                 </td>
               </tr>
             ) : (
-              table.getRowModel().rows.map((row) => {
+              sortedRows.map((row, rowIndex) => {
                 const file = row.original;
                 const isSelected = file.path === selectedFilePath;
+                const isActive = rowIndex === activeRowIndex;
                 return (
                   <tr
                     key={row.id}
+                    ref={(node) => {
+                      if (node) {
+                        rowRefs.current.set(file.path, node);
+                      } else {
+                        rowRefs.current.delete(file.path);
+                      }
+                    }}
                     tabIndex={0}
                     data-stale={file.isCoverageStale ? "true" : undefined}
-                    onClick={() => onSelectFile(file.path)}
+                    data-active={isActive ? "true" : undefined}
+                    onClick={() => {
+                      setActiveRowIndex(rowIndex);
+                      onSelectFile(file.path);
+                    }}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" || event.key === " ") {
                         event.preventDefault();
+                        setActiveRowIndex(rowIndex);
                         onSelectFile(file.path);
                       }
                     }}
@@ -491,11 +897,13 @@ export function PriorityQueue({
                         ? "border-l-2 border-l-amber-400/80"
                         : "border-l-2 border-l-transparent"
                     } ${
-                      isSelected
-                        ? "bg-sky-500/10"
-                        : file.isCoverageStale
-                          ? "bg-amber-500/[0.03] hover:bg-amber-500/[0.07]"
-                          : "hover:bg-[#171e2b]"
+                      isActive
+                        ? "bg-sky-500/15 ring-1 ring-inset ring-sky-400/50"
+                        : isSelected
+                          ? "bg-sky-500/10"
+                          : file.isCoverageStale
+                            ? "bg-amber-500/[0.03] hover:bg-amber-500/[0.07]"
+                            : "hover:bg-[#171e2b]"
                     }`}
                   >
                     {row.getVisibleCells().map((cell) => {
@@ -520,13 +928,34 @@ export function PriorityQueue({
       </div>
 
       {/* Footer */}
-      <div className="flex items-center justify-between border-t border-[#1f2837] bg-[#0e131c] px-4 py-2 text-[11px] text-slate-500">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#1f2837] bg-[#0e131c] px-4 py-2 text-[11px] text-slate-500">
         <span>
           Showing <span className="font-mono text-slate-300">{rows.length}</span> of{" "}
           <span className="font-mono text-slate-300">{files.length}</span> analyzed files
         </span>
-        <span className="hidden sm:inline">
-          Hover or focus any Risk Score badge for exact factor breakdown
+        <span className="hidden items-center gap-3 sm:inline-flex">
+          <span>
+            <kbd className="rounded border border-slate-700 bg-slate-800/80 px-1 py-0.5 font-mono text-[10px] text-slate-300">
+              /
+            </kbd>{" "}
+            search
+          </span>
+          <span>
+            <kbd className="rounded border border-slate-700 bg-slate-800/80 px-1 py-0.5 font-mono text-[10px] text-slate-300">
+              j
+            </kbd>
+            /
+            <kbd className="rounded border border-slate-700 bg-slate-800/80 px-1 py-0.5 font-mono text-[10px] text-slate-300">
+              k
+            </kbd>{" "}
+            navigate
+          </span>
+          <span>
+            <kbd className="rounded border border-slate-700 bg-slate-800/80 px-1 py-0.5 font-mono text-[10px] text-slate-300">
+              Enter
+            </kbd>{" "}
+            inspect
+          </span>
         </span>
       </div>
     </section>

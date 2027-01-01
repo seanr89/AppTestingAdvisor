@@ -2,6 +2,14 @@ import type { WorkspaceAnalysis } from "@ata/shared";
 import { AlertTriangle, FileCode2, GitBranch, Layers, ShieldAlert } from "lucide-react";
 import { computeHighRiskKpi, formatPercent, getCoverageTone } from "../lib/coverage";
 
+export type KpiFilterTarget = "all" | "uncovered-branches" | "high-risk";
+
+export interface KpiStripProps {
+  analysis: WorkspaceAnalysis;
+  activeFilter?: KpiFilterTarget | null;
+  onFilterSelect?: (target: KpiFilterTarget) => void;
+}
+
 function toneAccent(tone: "good" | "warn" | "bad" | "neutral"): string {
   switch (tone) {
     case "good":
@@ -15,14 +23,23 @@ function toneAccent(tone: "good" | "warn" | "bad" | "neutral"): string {
   }
 }
 
-export function KpiStrip({ analysis }: { analysis: WorkspaceAnalysis }) {
+export function KpiStrip({ analysis, activeFilter = null, onFilterSelect }: KpiStripProps) {
   const { summary } = analysis;
   const uncoveredBranches = Math.max(0, summary.totalBranches - summary.coveredBranches);
   const highRisk = computeHighRiskKpi(analysis);
   const branchTone = getCoverageTone(summary.branchCoveragePct);
   const lineTone = getCoverageTone(summary.lineCoveragePct);
 
-  const cards = [
+  const cards: {
+    label: string;
+    value: string;
+    sub: string;
+    icon: typeof GitBranch;
+    tone: "good" | "warn" | "bad" | "neutral";
+    barPct: number | null;
+    filterTarget?: KpiFilterTarget;
+    filterTitle?: string;
+  }[] = [
     {
       label: "Branch Coverage",
       value: formatPercent(summary.branchCoveragePct),
@@ -47,8 +64,10 @@ export function KpiStrip({ analysis }: { analysis: WorkspaceAnalysis }) {
           ? `${summary.excludedFiles} noise files excluded`
           : "Across active reports",
       icon: FileCode2,
-      tone: "neutral" as const,
+      tone: "neutral",
       barPct: null,
+      filterTarget: "all",
+      filterTitle: "Show all analyzed files and reset queue filters",
     },
     {
       label: "Uncovered Branches",
@@ -58,16 +77,20 @@ export function KpiStrip({ analysis }: { analysis: WorkspaceAnalysis }) {
           ? `${summary.staleFileCount} stale file${summary.staleFileCount === 1 ? "" : "s"}`
           : "Partial or missed conditions",
       icon: AlertTriangle,
-      tone: uncoveredBranches === 0 ? ("good" as const) : ("warn" as const),
+      tone: uncoveredBranches === 0 ? "good" : "warn",
       barPct: null,
+      filterTarget: "uncovered-branches",
+      filterTitle: "Filter Priority Queue to files with uncovered branches",
     },
     {
       label: "High-Risk Items",
       value: String(highRisk.count),
       sub: highRisk.unitLabel,
       icon: ShieldAlert,
-      tone: highRisk.count === 0 ? ("good" as const) : ("bad" as const),
+      tone: highRisk.count === 0 ? "good" : "bad",
       barPct: null,
+      filterTarget: "high-risk",
+      filterTitle: "Filter Priority Queue to high-risk files",
     },
   ];
 
@@ -84,11 +107,9 @@ export function KpiStrip({ analysis }: { analysis: WorkspaceAnalysis }) {
             : card.tone === "warn"
               ? "bg-amber-400"
               : "bg-rose-400";
-        return (
-          <div
-            key={card.label}
-            className="rounded-lg border border-[#1f2837] bg-[#111620] px-4 py-3 shadow-sm"
-          >
+
+        const content = (
+          <>
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-medium tracking-wide text-slate-400 uppercase">
                 {card.label}
@@ -109,6 +130,38 @@ export function KpiStrip({ analysis }: { analysis: WorkspaceAnalysis }) {
               </div>
             ) : null}
             <p className="mt-1.5 truncate font-mono text-[11px] text-slate-500">{card.sub}</p>
+          </>
+        );
+
+        if (onFilterSelect && card.filterTarget) {
+          const isToggle = card.filterTarget !== "all";
+          const isActive = isToggle && activeFilter === card.filterTarget;
+          return (
+            <button
+              key={card.label}
+              type="button"
+              aria-pressed={isToggle ? isActive : undefined}
+              title={card.filterTitle}
+              onClick={() => onFilterSelect(card.filterTarget ?? "all")}
+              className={`w-full rounded-lg border px-4 py-3 text-left shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                isActive
+                  ? card.filterTarget === "high-risk"
+                    ? "border-rose-400/60 bg-rose-500/10"
+                    : "border-amber-400/60 bg-amber-500/10"
+                  : "border-[#1f2837] bg-[#111620] hover:border-slate-500 hover:bg-[#151c29]"
+              }`}
+            >
+              {content}
+            </button>
+          );
+        }
+
+        return (
+          <div
+            key={card.label}
+            className="rounded-lg border border-[#1f2837] bg-[#111620] px-4 py-3 shadow-sm"
+          >
+            {content}
           </div>
         );
       })}
