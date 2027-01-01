@@ -175,6 +175,119 @@ describe("filterPriorityQueueRows", () => {
       filterPriorityQueueRows(SAMPLE_FILES, { ecosystem: "all", search: "", staleOnly: true }),
     ).toHaveLength(1);
   });
+
+  it("searches by symbol name case-insensitively", () => {
+    const byExact = filterPriorityQueueRows(SAMPLE_FILES, {
+      ecosystem: "all",
+      search: "CreateOrderAsync",
+    });
+    expect(byExact).toHaveLength(1);
+    expect(byExact[0]?.path).toBe("dotnet-api/Controllers/OrderController.cs");
+
+    const byLower = filterPriorityQueueRows(SAMPLE_FILES, {
+      ecosystem: "all",
+      search: "calculatediscount",
+    });
+    expect(byLower).toHaveLength(1);
+    expect(byLower[0]?.path).toBe("ts-app/src/pricing.ts");
+  });
+
+  it("filters by advisory category across topAdvisoryCategory and advisories list", () => {
+    const baseClean = SAMPLE_FILES[2];
+    if (!baseClean) {
+      throw new Error("Expected sample fixture record");
+    }
+    const mutantFile: FileAnalysisRecord = {
+      ...baseClean,
+      path: "ts-app/src/mutant.ts",
+      topAdvisoryCategory: "partial-branch",
+      advisories: [
+        {
+          id: "adv-1",
+          filePath: "ts-app/src/mutant.ts",
+          category: "surviving-mutant",
+          severity: "high",
+          title: "Boundary mutant survived",
+          message: "Condition mutated",
+          remediationHint: "Add boundary assertion",
+          startLine: 1,
+          endLine: 1,
+          linkedTestFiles: [],
+        },
+      ],
+    };
+
+    expect(
+      filterPriorityQueueRows(SAMPLE_FILES, {
+        ecosystem: "all",
+        search: "",
+        advisoryCategory: "untested-error-path",
+      }).map((f) => f.path),
+    ).toEqual(["dotnet-api/Controllers/OrderController.cs"]);
+
+    expect(
+      filterPriorityQueueRows([...SAMPLE_FILES, mutantFile], {
+        ecosystem: "all",
+        search: "",
+        advisoryCategory: "surviving-mutant",
+      }).map((f) => f.path),
+    ).toEqual(["ts-app/src/mutant.ts"]);
+  });
+
+  it("filters by gapFilter status (has-gaps, zero-cov, uncovered-branches, high-risk)", () => {
+    const baseClean = SAMPLE_FILES[2];
+    if (!baseClean) {
+      throw new Error("Expected sample fixture record");
+    }
+    const zeroCovFile: FileAnalysisRecord = {
+      ...baseClean,
+      path: "ts-app/src/untested.ts",
+      coveredLines: [],
+      uncoveredLines: [1, 2],
+      lineCoveragePct: 0,
+      coveredBranches: 0,
+      totalBranches: 2,
+      branchCoveragePct: 0,
+      riskScore: 8.5,
+    };
+    const dataset = [...SAMPLE_FILES, zeroCovFile];
+
+    expect(
+      filterPriorityQueueRows(dataset, {
+        ecosystem: "all",
+        search: "",
+        gapFilter: "has-gaps",
+      }),
+    ).toHaveLength(3);
+
+    expect(
+      filterPriorityQueueRows(dataset, {
+        ecosystem: "all",
+        search: "",
+        gapFilter: "zero-cov",
+      }).map((f) => f.path),
+    ).toEqual(["ts-app/src/untested.ts"]);
+
+    expect(
+      filterPriorityQueueRows(dataset, {
+        ecosystem: "all",
+        search: "",
+        gapFilter: "uncovered-branches",
+      }),
+    ).toHaveLength(3);
+
+    expect(
+      filterPriorityQueueRows(dataset, {
+        ecosystem: "all",
+        search: "",
+        gapFilter: "high-risk",
+      }).map((f) => f.path),
+    ).toEqual([
+      "ts-app/src/pricing.ts",
+      "dotnet-api/Controllers/OrderController.cs",
+      "ts-app/src/untested.ts",
+    ]);
+  });
 });
 
 describe("PriorityQueue component", () => {
@@ -283,5 +396,119 @@ describe("PriorityQueue component", () => {
     expect(bodyRows).toHaveLength(1);
     expect(within(bodyRows[0] as HTMLElement).getByText("billing_service.dart")).toBeTruthy();
     expect(within(bodyRows[0] as HTMLElement).getByText("Flutter/Dart")).toBeTruthy();
+  });
+
+  it("supports advisory category dropdown, gap status chips, and Reset Filters", () => {
+    const baseClean = SAMPLE_FILES[2];
+    if (!baseClean) {
+      throw new Error("Expected sample fixture record");
+    }
+    const zeroCovFile: FileAnalysisRecord = {
+      ...baseClean,
+      path: "ts-app/src/zero.ts",
+      coveredLines: [],
+      uncoveredLines: [1, 2],
+      lineCoveragePct: 0,
+      coveredBranches: 0,
+      totalBranches: 2,
+      branchCoveragePct: 0,
+      riskScore: 4,
+    };
+
+    render(
+      <PriorityQueue
+        files={[...SAMPLE_FILES, zeroCovFile]}
+        ecosystems={["dotnet", "node-ts"]}
+        selectedFilePath={null}
+        onSelectFile={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: /Reset Filters/i })).toBeNull();
+
+    // Filter by Has Gaps
+    fireEvent.click(screen.getByRole("button", { name: /Has Gaps/i }));
+    expect(screen.getAllByRole("row").slice(1)).toHaveLength(3);
+    expect(screen.getByRole("button", { name: /Reset Filters/i })).toBeTruthy();
+
+    // Filter by Zero Cov
+    fireEvent.click(screen.getByRole("button", { name: /Zero Cov/i }));
+    let bodyRows = screen.getAllByRole("row").slice(1);
+    expect(bodyRows).toHaveLength(1);
+    expect(within(bodyRows[0] as HTMLElement).getByText("zero.ts")).toBeTruthy();
+
+    // Reset all filters
+    fireEvent.click(screen.getByRole("button", { name: /Reset Filters/i }));
+    expect(screen.getAllByRole("row").slice(1)).toHaveLength(5);
+
+    // Filter by advisory category dropdown
+    const select = screen.getByLabelText("Filter by advisory category");
+    fireEvent.change(select, { target: { value: "untested-error-path" } });
+    bodyRows = screen.getAllByRole("row").slice(1);
+    expect(bodyRows).toHaveLength(1);
+    expect(within(bodyRows[0] as HTMLElement).getByText("OrderController.cs")).toBeTruthy();
+
+    // Search by symbol name combined with mismatched category shows empty state + reset
+    const searchInput = screen.getByLabelText("Filter files by path or symbol name");
+    fireEvent.change(searchInput, { target: { value: "calculateDiscount" } });
+    expect(screen.getByText("No files match the current filters.")).toBeTruthy();
+    const resetButtons = screen.getAllByRole("button", { name: /Reset Filters/i });
+    expect(resetButtons.length).toBeGreaterThanOrEqual(2);
+    const firstReset = resetButtons[0];
+    if (firstReset) {
+      fireEvent.click(firstReset);
+    }
+    expect(screen.getAllByRole("row").slice(1)).toHaveLength(5);
+  });
+
+  it("supports /, j/k, arrow keys, and Enter keyboard navigation without interfering with inputs", () => {
+    const onSelectFile = vi.fn();
+    render(
+      <PriorityQueue
+        files={SAMPLE_FILES}
+        ecosystems={["dotnet", "node-ts"]}
+        selectedFilePath={null}
+        onSelectFile={onSelectFile}
+      />,
+    );
+
+    const searchInput = screen.getByLabelText("Filter files by path or symbol name");
+    expect(document.activeElement).not.toBe(searchInput);
+
+    // '/' focuses search input
+    fireEvent.keyDown(window, { key: "/" });
+    expect(document.activeElement).toBe(searchInput);
+
+    // Typing 'j' inside search input must not activate a row
+    fireEvent.keyDown(searchInput, { key: "j" });
+    expect(screen.getAllByRole("row").slice(1)[0]?.getAttribute("data-active")).toBeNull();
+
+    // Escape blurs search input so keyboard nav works again
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+    expect(document.activeElement).not.toBe(searchInput);
+
+    // 'j' moves active row highlight to first row, then second row
+    fireEvent.keyDown(window, { key: "j" });
+    let bodyRows = screen.getAllByRole("row").slice(1);
+    expect(bodyRows[0]?.getAttribute("data-active")).toBe("true");
+
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    bodyRows = screen.getAllByRole("row").slice(1);
+    expect(bodyRows[1]?.getAttribute("data-active")).toBe("true");
+
+    // 'k' moves back up to first row
+    fireEvent.keyDown(window, { key: "k" });
+    bodyRows = screen.getAllByRole("row").slice(1);
+    expect(bodyRows[0]?.getAttribute("data-active")).toBe("true");
+
+    // Enter on a toolbar button must NOT hijack to open the active row
+    const staleButton = screen.getByRole("button", { name: /Stale/i });
+    fireEvent.keyDown(staleButton, { key: "Enter" });
+    expect(onSelectFile).not.toHaveBeenCalled();
+
+    // Enter outside interactive controls opens the active row
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(onSelectFile).toHaveBeenCalledTimes(1);
+    expect(onSelectFile).toHaveBeenCalledWith("dotnet-api/Controllers/OrderController.cs");
   });
 });

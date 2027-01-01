@@ -961,3 +961,82 @@ describe("App expandable warnings and report diagnostics", () => {
     expect(panel.textContent).toContain("4");
   });
 });
+
+describe("App clickable KPI cards", () => {
+  it("filters Priority Queue when clicking Uncovered Branches or High-Risk Items KPI cards and resets cleanly", async () => {
+    const cleanFile = {
+      ...DIFF_FILE,
+      path: "ts-app/src/clean.ts",
+      inCurrentDiff: false,
+      changedLinesInDiff: [],
+      isCoverageStale: false,
+      uncoveredLines: [],
+      coveredLines: [1, 2, 3, 4],
+      lineCoveragePct: 100,
+      totalBranches: 2,
+      coveredBranches: 2,
+      branchCoveragePct: 100,
+      riskScore: 0,
+    };
+    const branchOnlyFile = {
+      ...DIFF_FILE,
+      path: "ts-app/src/partial.ts",
+      inCurrentDiff: false,
+      changedLinesInDiff: [],
+      isCoverageStale: false,
+      uncoveredLines: [],
+      coveredLines: [1, 2, 3, 4],
+      lineCoveragePct: 100,
+      totalBranches: 4,
+      coveredBranches: 3,
+      branchCoveragePct: 75,
+      riskScore: 4.5,
+    };
+    const analysis = makeAnalysis([DIFF_FILE, branchOnlyFile, cleanFile], 1);
+
+    render(
+      <App
+        transport={makeTransport({
+          getAnalysis: vi.fn().mockResolvedValue(analysis),
+        })}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("payment-client.ts")).toBeTruthy();
+      expect(screen.getByText("partial.ts")).toBeTruthy();
+      expect(screen.getByText("clean.ts")).toBeTruthy();
+    });
+
+    const uncoveredKpi = screen.getByRole("button", { name: /Uncovered Branches/i });
+    const highRiskKpi = screen.getByRole("button", { name: /High-Risk Items/i });
+    const analyzedFilesKpi = screen.getByRole("button", { name: /Analyzed Files/i });
+
+    // Click Uncovered Branches KPI -> hides clean.ts
+    fireEvent.click(uncoveredKpi);
+    expect(uncoveredKpi.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("payment-client.ts")).toBeTruthy();
+    expect(screen.getByText("partial.ts")).toBeTruthy();
+    expect(screen.queryByText("clean.ts")).toBeNull();
+
+    // Click High-Risk Items KPI -> keeps only payment-client.ts
+    fireEvent.click(highRiskKpi);
+    expect(highRiskKpi.getAttribute("aria-pressed")).toBe("true");
+    expect(uncoveredKpi.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByText("payment-client.ts")).toBeTruthy();
+    expect(screen.queryByText("partial.ts")).toBeNull();
+    expect(screen.queryByText("clean.ts")).toBeNull();
+
+    // Click Reset Filters -> restores all 3 rows
+    fireEvent.click(screen.getByRole("button", { name: /Reset Filters/i }));
+    expect(highRiskKpi.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByText("clean.ts")).toBeTruthy();
+    expect(screen.getByText("partial.ts")).toBeTruthy();
+
+    // Click High-Risk Items again, then click Analyzed Files KPI to reset
+    fireEvent.click(highRiskKpi);
+    expect(screen.queryByText("clean.ts")).toBeNull();
+    fireEvent.click(analyzedFilesKpi);
+    expect(screen.getByText("clean.ts")).toBeTruthy();
+  });
+});

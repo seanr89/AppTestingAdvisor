@@ -290,6 +290,20 @@ export function computeGapTargets(
 }
 
 /**
+ * Returns whether a file qualifies as high-risk for filtering and KPI drill-down.
+ */
+export function isHighRiskFile(file: FileAnalysisRecord): boolean {
+  if (file.riskScore >= 10 || file.symbols.some((symbol) => symbol.riskScore >= 10)) {
+    return true;
+  }
+  if (file.symbols.length === 0) {
+    const hasUncoveredBranches = getUncoveredBranchCount(file) > 0;
+    return (hasUncoveredBranches && file.branchCoveragePct < 75) || file.lineCoveragePct < 60;
+  }
+  return false;
+}
+
+/**
  * Computes the High-Risk Items KPI cleanly across both Phase 1 (file-level coverage)
  * and Phase 2 (symbol-level Risk Score) analyses.
  */
